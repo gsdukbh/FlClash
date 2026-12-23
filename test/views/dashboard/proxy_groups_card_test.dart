@@ -3,6 +3,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/dashboard/layout.dart';
 import 'package:fl_clash/views/dashboard/widgets/card.dart';
 import 'package:fl_clash/views/dashboard/widgets/proxy_groups.dart';
@@ -43,6 +44,7 @@ void main() {
           ]),
         ),
         coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
+        initProvider.overrideWithBuild((_, _) => true),
       ],
     );
     globalState.container = container;
@@ -98,6 +100,57 @@ void main() {
 
   Finder inSheet(Finder finder) =>
       find.descendant(of: find.byType(ProxiesView), matching: finder);
+
+  testWidgets('until init ends the cards hold the groups\' place instead of '
+      'saying there are none', (tester) async {
+    container.read(initProvider.notifier).value = false;
+
+    for (final status in [CoreStatus.disconnected, CoreStatus.connected]) {
+      container.read(coreStatusProvider.notifier).value = status;
+      for (final (density, card) in [
+        (DashboardDensity.standard, const ProxyGroupsCard()),
+        (DashboardDensity.standard, const ProxyGroupsSummaryCard()),
+        (DashboardDensity.mobile, const ProxyGroupsSummaryCard()),
+      ]) {
+        await pumpCard(tester, density: density, card: card);
+
+        expect(find.byType(SkeletonPill), findsWidgets);
+        expect(find.text('No Proxy group yet'), findsNothing);
+        expect(find.text('Core is not running'), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    }
+
+    container.read(groupsProvider.notifier).value = [
+      _group('Auto', ['HK-01'], now: 'HK-01'),
+    ];
+    await pumpCard(tester);
+    expect(name('Auto'), findsNothing);
+
+    container.read(initProvider.notifier).value = true;
+    await tester.pump();
+    expect(name('Auto'), findsWidgets);
+    expect(find.byType(SkeletonPill), findsNothing);
+  });
+
+  for (final type in ProxiesType.values) {
+    testWidgets('until init ends the ${type.name} proxies page loads instead '
+        'of saying there are no proxies', (tester) async {
+      container.read(initProvider.notifier).value = false;
+      container
+          .read(proxiesStyleSettingProvider.notifier)
+          .update((state) => state.copyWith(type: type));
+
+      await pumpCard(tester, height: 600, card: const ProxiesView());
+      expect(find.byType(NullStatus), findsNothing);
+
+      container.read(initProvider.notifier).value = true;
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(NullStatus), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('without groups both cards say why', (tester) async {
     await pumpCard(tester);
@@ -321,7 +374,7 @@ void main() {
     ),
   ]) {
     testWidgets('the sheet bar of the ${type.name} layout keeps search and '
-        'the delay test beside close', (tester) async {
+        'the layout actions beside close', (tester) async {
       container
           .read(proxiesStyleSettingProvider.notifier)
           .update((state) => state.copyWith(type: type));
@@ -354,6 +407,32 @@ void main() {
       await tester.tap(find.byType(ProxyGroupsSummaryCard));
       await tester.pumpAndSettle();
       expect(barButtons(), mobile);
+      if (type == ProxiesType.tab) {
+        final actions = inSheet(find.byType(AppBarActionButton).hitTestable());
+        final bolt = find.descendant(
+          of: actions,
+          matching: find.byWidgetPredicate(
+            (w) => w is GlyphIcon && w.glyph == AppGlyphs.bolt,
+          ),
+        );
+        expect(
+          tester.widget<GlyphIcon>(bolt).fill ??
+              IconTheme.of(tester.element(bolt)).fill,
+          1,
+        );
+        final testing = container.read(delayTestingGroupsProvider.notifier);
+        testing.start('Auto');
+        await tester.pump();
+        expect(
+          find.descendant(
+            of: actions,
+            matching: find.byType(ActivityIndicator),
+          ),
+          findsOneWidget,
+        );
+        testing.stop('Auto');
+        await tester.pumpAndSettle();
+      }
       expect(inSheet(find.byType(SearchField)), findsOneWidget);
     });
   }

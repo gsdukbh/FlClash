@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:rust_api/rust_api.dart' as rust_api;
+import 'package:native/native.dart' as native;
 
 import 'constant.dart';
 import 'print.dart';
@@ -21,7 +21,7 @@ class LinuxProtocolRegistrationPlan {
     required this.applicationsDir,
   });
 
-  String get desktopId => 'flclash-url-handler.desktop';
+  String get desktopId => linuxUrlHandlerDesktopId;
 
   String get desktopPath => '$applicationsDir/$desktopId';
 
@@ -64,7 +64,7 @@ class Protocol {
 
   Future<void> registerWindows(List<String> schemes) async {
     for (final scheme in schemes) {
-      final registered = await rust_api.registerUrlScheme(
+      final registered = await native.registerUrlScheme(
         scheme: scheme,
         executable: Platform.resolvedExecutable,
       );
@@ -87,6 +87,12 @@ class Protocol {
       applicationsDir:
           '${dataHome?.isNotEmpty == true ? dataHome : '$home/.local/share'}/applications',
     );
+    final lineBreak = RegExp(r'[\r\n\x00]');
+    if (lineBreak.hasMatch(plan.executable) ||
+        lineBreak.hasMatch(plan.applicationsDir)) {
+      commonPrint.log('linux protocol registration skipped: invalid path');
+      return;
+    }
     try {
       final file = File(plan.desktopPath);
       await file.parent.create(recursive: true);

@@ -5,7 +5,9 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
-import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/views/dashboard/widgets/live_status.dart';
+import 'package:fl_clash/views/dashboard/widgets/live_status_builtin.dart';
+import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -26,27 +28,22 @@ class AboutView extends ConsumerWidget {
   ];
 
   Future<void> _checkUpdate(BuildContext context, WidgetRef ref) async {
-    if (ref.read(loadingProvider(LoadingTag.checkUpdate))) return;
-    final commonAction = ref.read(commonActionProvider.notifier);
-    final result = await globalState.loadingRun(
-      () async => (release: await request.checkForUpdate()),
-      title: context.appLocalizations.checkUpdate,
-      tag: LoadingTag.checkUpdate,
-    );
-    if (result == null) return;
-    unawaited(
-      commonAction.checkUpdateResultHandle(data: result.release, isUser: true),
-    );
+    final outcome = await ref
+        .read(updateActionProvider.notifier)
+        .checkUpdate(user: true);
+    if (outcome == UpdateCheckOutcome.downloading && context.mounted) {
+      showLiveStatus(context, watchUpdateStatuses);
+    }
   }
 
   Widget _buildLinkItem({
-    required Glyph glyph,
+    required Widget leading,
     required String title,
     required String url,
     required String label,
   }) {
     return ListItem(
-      leading: _LinkBadge(glyph: glyph),
+      leading: leading,
       title: Text(title),
       subtitle: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: const GlyphIcon(AppGlyphs.openExternal),
@@ -56,21 +53,90 @@ class AboutView extends ConsumerWidget {
     );
   }
 
+  Widget _buildMoreSection(
+    BuildContext context,
+    Widget Function(Glyph) buildLeading,
+  ) {
+    final appLocalizations = context.appLocalizations;
+    return generateSection(
+      title: appLocalizations.more,
+      items: [
+        _buildLinkItem(
+          leading: buildLeading(AppGlyphs.code),
+          title: appLocalizations.project,
+          url: 'https://github.com/$repository',
+          label: 'github.com/$repository',
+        ),
+        _buildLinkItem(
+          leading: buildLeading(AppGlyphs.cpu),
+          title: appLocalizations.core,
+          url: 'https://github.com/concord-net/concord',
+          label: 'github.com/concord-net/concord',
+        ),
+        _buildLinkItem(
+          leading: buildLeading(AppGlyphs.layers),
+          title: appLocalizations.ui,
+          url: 'https://github.com/chen08209/prism_ui',
+          label: 'github.com/chen08209/prism_ui',
+        ),
+        _buildLinkItem(
+          leading: buildLeading(AppGlyphs.send),
+          title: 'Telegram',
+          url: 'https://t.me/FlClash',
+          label: 't.me/FlClash',
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
-    final isLoading = ref.watch(loadingProvider(LoadingTag.checkUpdate));
+    final isLoading = ref.watch(
+      appUpdateStateProvider.select((state) => state is UpdateChecking),
+    );
+    final filledPrefixIcons = ListLeadingStyle.maybeOf(context)?.toneOf != null;
+    final badgeRowHeight = filledPrefixIcons
+        ? null
+        : MeasureScope.of(
+            context,
+          ).listTwoLineRowHeight(ListTextScope.of(context));
+
+    Widget buildLeading(Glyph glyph) {
+      if (filledPrefixIcons) return GlyphIcon(glyph);
+      return Builder(
+        builder: (context) {
+          final colorScheme = context.colorScheme;
+          return DecoratedBox(
+            decoration: ShapeDecoration(
+              color: context.raisedSurfaceLevel.colorOf(colorScheme),
+              shape: AppShape.md,
+            ),
+            child: SizedBox.square(
+              dimension: 40,
+              child: Center(
+                child: GlyphIcon(
+                  glyph,
+                  size: 20,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
     return Scaffold(
       isLoading: isLoading,
       title: appLocalizations.about,
       body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
+        padding: context.listInsets.page().copyWith(
           top: context.contentTopPadding,
           bottom: 32 + context.bottomInset,
         ),
         children: [
           _AboutHero(
-            isCheckingUpdate: isLoading,
             onCheckUpdate: () {
               _checkUpdate(context, ref);
             },
@@ -86,28 +152,35 @@ class AboutView extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           generateSection(
-            title: appLocalizations.more,
+            title: appLocalizations.update,
             items: [
-              _buildLinkItem(
-                glyph: AppGlyphs.code,
-                title: appLocalizations.project,
-                url: 'https://github.com/$repository',
-                label: 'github.com/$repository',
+              ConfigToggleItem(
+                leading: buildLeading(AppGlyphs.autoCheckUpdate),
+                minHeight: badgeRowHeight,
+                title: (l) => l.autoCheckUpdate,
+                selector: appSettingProvider.select(
+                  (state) => state.autoCheckUpdate,
+                ),
+                onChanged: (ref, value) => ref
+                    .read(appSettingProvider.notifier)
+                    .update((state) => state.copyWith(autoCheckUpdate: value)),
               ),
-              _buildLinkItem(
-                glyph: AppGlyphs.cpu,
-                title: appLocalizations.core,
-                url: 'https://github.com/chen08209/Clash.Meta/tree/FlClash',
-                label: 'github.com/chen08209/Clash.Meta',
-              ),
-              _buildLinkItem(
-                glyph: AppGlyphs.send,
-                title: 'Telegram',
-                url: 'https://t.me/FlClash',
-                label: 't.me/FlClash',
+              ConfigOptionsItem<UpdateChannel>(
+                leading: buildLeading(AppGlyphs.updateChannel),
+                minHeight: badgeRowHeight,
+                title: (l) => l.updateChannel,
+                options: UpdateChannel.values,
+                textBuilder: (channel) => channel.label,
+                selector: appSettingProvider.select(
+                  (state) => state.updateChannel,
+                ),
+                onChanged: (ref, value) => ref
+                    .read(appSettingProvider.notifier)
+                    .update((state) => state.copyWith(updateChannel: value)),
               ),
             ],
           ),
+          _buildMoreSection(context, buildLeading),
           generateSection(
             title: appLocalizations.otherContributors,
             items: [
@@ -140,12 +213,10 @@ class AboutView extends ConsumerWidget {
 }
 
 class _AboutHero extends StatelessWidget {
-  final bool isCheckingUpdate;
   final VoidCallback onCheckUpdate;
   final VoidCallback onEnterDeveloperMode;
 
   const _AboutHero({
-    required this.isCheckingUpdate,
     required this.onCheckUpdate,
     required this.onEnterDeveloperMode,
   });
@@ -158,7 +229,7 @@ class _AboutHero extends StatelessWidget {
     final colorScheme = context.colorScheme;
     final appLocalizations = context.appLocalizations;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+      padding: context.listInsets.page(top: infoSectionSpacing),
       child: Column(
         children: [
           _DeveloperModeDetector(
@@ -190,7 +261,7 @@ class _AboutHero extends StatelessWidget {
             alignment: WrapAlignment.center,
             children: [
               _Pill(
-                label: 'v${globalState.packageInfo.version}',
+                label: installedVersionLabel(globalState.packageInfo.version),
                 color: colorScheme.primary,
                 foregroundColor: colorScheme.onPrimary,
               ),
@@ -217,7 +288,7 @@ class _AboutHero extends StatelessWidget {
             size: TonalButtonSize.bar,
             glyph: AppGlyphs.sync,
             label: appLocalizations.checkUpdate,
-            onPressed: isCheckingUpdate ? null : onCheckUpdate,
+            onPressed: onCheckUpdate,
           ),
         ],
       ),
@@ -247,33 +318,6 @@ class _Pill extends StatelessWidget {
           style: AppTextStyle.caption1
               .of(context, emphasized: true)
               .copyWith(color: foregroundColor),
-        ),
-      ),
-    );
-  }
-}
-
-class _LinkBadge extends StatelessWidget {
-  final Glyph glyph;
-
-  const _LinkBadge({required this.glyph});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = context.colorScheme;
-    return DecoratedBox(
-      decoration: ShapeDecoration(
-        color: context.raisedSurfaceLevel.colorOf(colorScheme),
-        shape: AppShape.md,
-      ),
-      child: SizedBox.square(
-        dimension: 40,
-        child: Center(
-          child: GlyphIcon(
-            glyph,
-            size: 20,
-            color: colorScheme.onSurfaceVariant,
-          ),
         ),
       ),
     );

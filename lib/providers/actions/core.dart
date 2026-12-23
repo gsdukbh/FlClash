@@ -4,21 +4,33 @@ part of '../action.dart';
 class CoreAction extends _$CoreAction {
   CoreController get _core => ref.read(coreHandlerProvider);
 
-  int _requestedRestartRevision = 0;
-  Future<bool>? _restartOperation;
+  ({String? uplink})? _lastNetwork;
 
   @override
   void build() {}
 
   Future<void> initCore() async {
-    final isInit = await _core.isInit;
+    final isInit =
+        (await _core.api.engineStatus()).state != EngineState.created;
+    await _loadCapabilities();
 
     final version = ref.read(versionProvider);
     if (!isInit) {
       await _core.init(version);
     } else {
-      await ref.read(proxiesActionProvider.notifier).updateGroups();
       await ref.read(providersProvider.notifier).syncProviders();
+    }
+  }
+
+  Future<void> _loadCapabilities() async {
+    try {
+      final capabilities = await _core.api.getCapabilities();
+      ref.read(coreCapabilitiesStateProvider.notifier).value = capabilities;
+    } catch (error) {
+      commonPrint.log(
+        'core capabilities unavailable: ${compactError(error)}',
+        logLevel: coreFailureLogLevel(error),
+      );
     }
   }
 
@@ -38,7 +50,8 @@ class CoreAction extends _$CoreAction {
 
   void _markStopped(Object error) {
     ref.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
-    final reason = userFacingErrorMessage(error, currentAppLocalizations);
+    commonPrint.log('Core start failed: $error', logLevel: LogLevel.warning);
+    final reason = coreStopReason(error, currentAppLocalizations);
     ref.read(coreStopReasonProvider.notifier).value = reason.isEmpty
         ? null
         : reason;
@@ -54,9 +67,7 @@ class CoreAction extends _$CoreAction {
     return _core.restart();
   }
 
-  // Nothing in lib/ calls CoreController.stop(); only close() (app exit)
-  // supersedes a start/restart. statusFirst lets onCrash catch a crash
-  // during initCore itself (it early-returns unless status is connected).
+  // statusFirst lets _onCrash catch a crash during initCore itself.
   Future<bool> _applyLifecycleResult(
     CoreLifecycleResult result, {
     bool statusFirst = false,
@@ -64,6 +75,9 @@ class CoreAction extends _$CoreAction {
     if (result.outcome == CoreLifecycleOutcome.superseded) {
       return false;
     }
+    ref
+        .read(setupActionProvider.notifier)
+        ._refuseUnprivilegedTun(result.session);
     if (statusFirst) {
       ref.read(coreStatusProvider.notifier).value = CoreStatus.connected;
       await initCore();
@@ -71,26 +85,25 @@ class CoreAction extends _$CoreAction {
       await initCore();
       ref.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     }
-    if (rsFeature && ref.read(patchClashConfigProvider).mitm.enable) {
+    if (ref.read(patchClashConfigProvider).mitm.enable) {
       unawaited(ref.read(mitmTrustStateProvider.notifier).refresh());
     }
     return true;
   }
 
-  Future<void> closeConnection(String id) async {
-    await _core.closeConnection(id);
-  }
-
-  Future<void> closeConnections() async {
-    await _core.closeConnections();
-  }
-
-  Future<void> reportNetworkChange() async {
+  /// Only another default uplink strands the open connections. Any other
+  /// change, losing the uplink included, leaves them to the Core's soft path.
+  Future<void> reportNetworkChange(String? uplink) async {
+    final last = _lastNetwork;
+    _lastNetwork = (uplink: uplink);
     if (ref.read(coreStatusProvider) != CoreStatus.connected) {
       return;
     }
     try {
-      await _core.reportNetworkChange();
+      await _core.api.updateNetwork(
+        interfaceChanged:
+            last != null && uplink != null && uplink != last.uplink,
+      );
     } catch (error) {
       commonPrint.log(
         'reportNetworkChange error: $error',
@@ -99,55 +112,22 @@ class CoreAction extends _$CoreAction {
     }
   }
 
-  Future<void> forceGc() async {
-    await _core.forceGc();
-  }
-
   Future<void> crash() async {
-    await _core.crash();
+    await _core.api.debugCrash();
   }
 
-  Future<bool> restartCore() {
-    _requestedRestartRevision++;
-    final activeOperation = _restartOperation;
-    if (activeOperation != null) {
-      return activeOperation;
+  /// Completes with the final outcome of the restart this call joined.
+  Future<bool> restartCore() =>
+      ref.read(setupActionProvider.notifier).restartCore();
+
+  /// A restart's step that replaces the Core; false when a newer operation
+  /// superseded it.
+  Future<bool> _relaunch() async {
+    // Only then, so a restart of a lost Core is asked for at once.
+    if (ref.read(coreStatusProvider) == CoreStatus.connected) {
+      await ref.read(usageActionProvider.notifier).collectLast();
     }
-
-    final operation = _runRestartWorker();
-    _restartOperation = operation;
-    return operation;
-  }
-
-  Future<bool> _runRestartWorker() async {
-    try {
-      ref.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
-      final result = await restartLifecycle();
-      if (!await _applyLifecycleResult(result, statusFirst: true)) {
-        return false;
-      }
-
-      var appliedRevision = 0;
-      var applied = true;
-      while (appliedRevision < _requestedRestartRevision) {
-        final revision = _requestedRestartRevision;
-        if (ref.read(setupActionProvider.notifier).wantsRunning) {
-          applied = await ref
-              .read(setupActionProvider.notifier)
-              .setRunning(true, initialize: true);
-        } else {
-          applied = await ref
-              .read(setupActionProvider.notifier)
-              .applyProfile(force: true);
-        }
-        appliedRevision = revision;
-      }
-      return applied;
-    } catch (error) {
-      _markStopped(error);
-      rethrow;
-    } finally {
-      _restartOperation = null;
-    }
+    ref.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+    return _applyLifecycleResult(await restartLifecycle(), statusFirst: true);
   }
 }

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -7,6 +8,7 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/dashboard/layout.dart';
 import 'package:fl_clash/views/dashboard/style.dart';
+import 'package:fl_clash/views/dashboard/widgets/card.dart';
 import 'package:fl_clash/views/dashboard/widgets/profile_detail.dart';
 import 'package:fl_clash/views/dashboard/widgets/profiles.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
@@ -25,6 +27,7 @@ import '../../helpers/test_app.dart';
 import '../../helpers/test_database_providers.dart';
 import '../../helpers/test_profiles.dart';
 import '../../helpers/host_scaffold.dart';
+import '../../helpers/applied.dart';
 
 const _gib = 1024 * 1024 * 1024;
 
@@ -93,24 +96,11 @@ void main() {
     addTearDown(container.dispose);
   }
 
-  /// The counts are parsed in an isolate, which only runs in real time;
-  /// without [until] this waits for the card to stop loading them.
-  Future<void> settleCounts(WidgetTester tester, {Finder? until}) async {
-    bool done() => until != null
-        ? until.evaluate().isNotEmpty
-        : find.byType(SkeletonText).evaluate().isEmpty;
-    for (var i = 0; i < 40 && !done(); i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-    }
-  }
-
   Future<void> pumpCard(
     WidgetTester tester, {
     Widget card = const ProfilesCard(),
     double width = 360,
+    Locale? locale,
   }) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1;
@@ -120,6 +110,7 @@ void main() {
       UncontrolledProviderScope(
         container: container,
         child: TestApp(
+          locale: locale,
           child: HostScaffold(
             body: Align(
               alignment: Alignment.topLeft,
@@ -130,7 +121,6 @@ void main() {
       ),
     );
     await tester.pump();
-    await settleCounts(tester);
   }
 
   Future<void> pumpDesktopCard(WidgetTester tester) => pumpCard(
@@ -235,45 +225,51 @@ void main() {
     expect(find.byType(ProfileDetailSheet), findsNothing);
   });
 
-  Future<File> writeAppliedConfig(WidgetTester tester) async {
-    final file = await tester.runAsync(() async {
-      final file = File(await appPath.configFilePath);
-      await file.writeAsString(
-        'proxies:\n'
-        '  - {name: a, type: ss}\n'
-        '  - {name: b, type: ss}\n'
-        'proxy-groups:\n'
-        '  - {name: g, type: select, proxies: [a]}\n'
-        'rules:\n'
-        '  - MATCH,DIRECT\n'
-        '  - DOMAIN,a.com,DIRECT\n'
-        '  - GEOIP,CN,DIRECT\n',
-      );
-      return file;
-    });
-    addTearDown(() async {
-      if (file!.existsSync()) file.deleteSync();
-    });
-    return file!;
-  }
-
   Future<void> openDetail(WidgetTester tester) async {
     await tester.tap(label('P1'));
     await tester.pumpAndSettle();
-    await settleCounts(tester, until: find.text('3'));
-    await tester.pumpAndSettle();
   }
 
-  testWidgets('reopening on the same config skips the read', (tester) async {
-    final config = await writeAppliedConfig(tester);
-    globalState.lastConfigMd5 = 'applied';
-    addTearDown(() => globalState.lastConfigMd5 = null);
+  void applyCounts(ConfigCounts counts) {
+    globalState.appliedConfig = AppliedRunning(appliedKey, (
+      counts: counts,
+      inputs: const (
+        SetupState(
+          profileId: null,
+          profileLastUpdateDate: null,
+          profileType: ProfileType.file,
+          rules: [],
+          proxyGroups: [],
+          addedRules: [],
+          script: null,
+          overrides: ProfileOverrides(),
+        ),
+        ConfigInputs(
+          patchConfig: PatchClashConfig(),
+          appendSystemDns: false,
+          bypassPrivateRoute: false,
+          authentication: AuthenticationProps(),
+          tailscale: Tailscale(),
+        ),
+        CoreOptions(testUrl: ''),
+      ),
+    ));
+    addTearDown(() => globalState.appliedConfig = const AppliedUnknown());
+  }
+
+  /// What the last apply recorded of a profile with one group, two proxies
+  /// and three rules.
+  void recordAppliedCounts() => applyCounts((groups: 1, proxies: 2, rules: 3));
+
+  testWidgets('reopening shows the counts the last apply recorded', (
+    tester,
+  ) async {
+    recordAppliedCounts();
     setUpProfiles([_profile(1)]);
     container.listen(groupsProvider, (_, _) {});
     await pumpCard(tester);
 
     await openDetail(tester);
-    config.deleteSync();
     container.read(groupsProvider.notifier).value = [
       const Group(type: GroupType.Selector, name: 'G1'),
     ];
@@ -291,35 +287,170 @@ void main() {
     );
   });
 
-  testWidgets('counts recorded at the last apply skip the config file', (
-    tester,
-  ) async {
-    final config = await writeAppliedConfig(tester);
-    await tester.runAsync(
-      () => config.writeAsBytes(List.filled((8 << 20) + 1, 0x20)),
-    );
-    setUpProfiles([_profile(1)]);
-    await pumpDesktopCard(tester);
-    expect(find.byType(SkeletonText), findsNothing);
-    expect(find.text('—'), findsNWidgets(3));
+  void expectAlignedStats(WidgetTester tester, List<Finder> values) {
+    final card = find.byType(ProfilesCard);
+    final context = tester.element(card);
+    final l10n = context.appLocalizations;
+    final labels = [
+      l10n.proxyGroupsShort,
+      l10n.proxies,
+      l10n.rules,
+    ].map(find.text).toList();
+    final density = DashboardDensityScope.of(context);
+    final bounds = dashboardCardPadding(
+      density,
+    ).deflateRect(tester.getRect(card));
+    final blocks = [
+      for (var i = 0; i < labels.length; i++)
+        tester.getRect(labels[i]).expandToInclude(tester.getRect(values[i])),
+    ];
+    expect(blocks.first.left, closeTo(bounds.left, 0.01));
+    expect(blocks[1].center.dx, closeTo(bounds.center.dx, 0.01));
+    expect(blocks.last.right, closeTo(bounds.right, 0.01));
+    final widths = [
+      for (var i = 0; i < labels.length; i++)
+        math.max(
+          tester.getSize(labels[i]).width,
+          tester.getSize(values[i]).width,
+        ),
+    ];
+    final naturalWidth =
+        2 * math.max(widths.first, widths.last) + widths[1] + 16;
+    final scale = math.min(1.0, bounds.width / naturalWidth);
+    if (density == DashboardDensity.mobile) {
+      final row = find.ancestor(
+        of: labels.first,
+        matching: find.byType(FittedBox),
+      );
+      final height =
+          tester.getSize(labels.first).height +
+          tester.getSize(values.first).height;
+      expect(tester.getSize(row).height, closeTo(height * scale, 0.01));
+    }
+    for (final row in [labels, values]) {
+      final cells = row.map(tester.getRect).toList();
+      expect(cells.first.right, lessThan(cells[1].left));
+      expect(cells[1].right, lessThan(cells.last.left));
+      double? baseline;
+      for (final cell in row) {
+        final box = tester.renderObject<RenderBox>(cell);
+        if (box is RenderParagraph) {
+          expect(box.didExceedMaxLines, isFalse);
+          final dy = box.getDryBaseline(
+            box.constraints,
+            TextBaseline.alphabetic,
+          )!;
+          final y = box.localToGlobal(Offset(0, dy)).dy;
+          baseline ??= y;
+          expect(y, closeTo(baseline, 0.01));
+        }
+      }
+    }
+    for (var i = 0; i < labels.length; i++) {
+      final label = tester.getRect(labels[i]);
+      final value = tester.getRect(values[i]);
+      double edge(Rect rect) => [rect.left, rect.center.dx, rect.right][i];
+      expect(edge(value), closeTo(edge(label), 0.01));
+      expect(blocks[i].width, closeTo(widths[i] * scale, 0.01));
+      expect(value.top, greaterThanOrEqualTo(bounds.top - 0.01));
+      expect(value.bottom, lessThanOrEqualTo(label.top + 0.01));
+      expect(label.bottom, lessThanOrEqualTo(bounds.bottom + 0.01));
+    }
+  }
 
-    globalState.lastConfigCounts = (groups: 4, proxies: 2048, rules: 9);
-    addTearDown(() => globalState.lastConfigCounts = null);
+  double firstFourColumnWidth(double scale) =>
+      (860 * scale - 16 - 24 - 3 * 16) / 4;
+
+  for (final (density, width, scale) in [
+    (DashboardDensity.mobile, 360.0, 1.0),
+    (DashboardDensity.standard, 560.0, 1.0),
+    (DashboardDensity.compact, 220.0, 1.0),
+    (DashboardDensity.compact, firstFourColumnWidth(1), 1.0),
+    (
+      DashboardDensity.compact,
+      firstFourColumnWidth(maxTextScale),
+      maxTextScale,
+    ),
+    (DashboardDensity.mobile, 288.0, maxTextScale),
+    (DashboardDensity.mobile, 288.0, 1.5),
+  ]) {
+    for (final language in ['en', 'es', 'fr', 'ja', 'ko', 'ru', 'zh']) {
+      testWidgets(
+        'spreads profile counts in $language at $width and ${scale}x',
+        (tester) async {
+          setUpProfiles([_profile(1)]);
+          applyCounts((groups: 4, proxies: 98765, rules: 1234567));
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await pumpCard(
+            tester,
+            locale: Locale(language),
+            width: width,
+            card: DashboardDensityScope(
+              density: density,
+              scale: scale,
+              child: SizedBox(
+                height: density.isDesktop
+                    ? DashboardRowHeights(density, scale).middle
+                    : null,
+                child: const ProfilesCard(),
+              ),
+            ),
+          );
+          expect(tester.takeException(), isNull);
+          expectAlignedStats(tester, [
+            for (final count in [4, 98765, 1234567])
+              find.text(dashboardCount(count)),
+          ]);
+          if (density == DashboardDensity.standard && language == 'en') {
+            final label = find.text('Proxies');
+            expect(
+              tester.getRect(label).height,
+              closeTo(tester.getSize(label).height, 0.01),
+            );
+          }
+        },
+      );
+    }
+  }
+
+  testWidgets('counts wait for the last apply to record them', (tester) async {
+    setUpProfiles([_profile(1)]);
+    Iterable<String> spokenStats() => tester.semantics
+        .simulatedAccessibilityTraversal()
+        .expand((node) => node.label.split('\n'))
+        .skipWhile((label) => label != 'Local')
+        .skip(1)
+        .where((label) => label.isNotEmpty);
+
+    await pumpDesktopCard(tester);
+    expect(find.text('—'), findsNWidgets(3));
+    expect(spokenStats(), ['—', 'Groups', '—', 'Proxies', '—', 'Rules']);
+    expectAlignedStats(tester, [
+      for (var i = 0; i < 3; i++) find.text('—').at(i),
+    ]);
+
+    applyCounts((groups: 4, proxies: 2048, rules: 9));
     container.read(groupsProvider.notifier).value = [
       const Group(type: GroupType.Selector, name: 'G1'),
     ];
     await tester.pump();
 
+    expectAlignedStats(tester, [
+      find.text('4'),
+      find.text(dashboardCount(2048)),
+      find.text('9'),
+    ]);
+    expect(spokenStats(), ['4', 'Groups', '2,048', 'Proxies', '9', 'Rules']);
     expect(find.text(dashboardCount(2048)), findsOneWidget);
     expect(find.text('9'), findsOneWidget);
-    expect(find.byType(SkeletonText), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('a card without a quota counts what its config holds', (
+  testWidgets('a card without a quota counts what the last apply recorded', (
     tester,
   ) async {
-    await writeAppliedConfig(tester);
+    recordAppliedCounts();
     setUpProfiles(
       [_profile(1)],
       overrides: [
@@ -329,10 +460,9 @@ void main() {
       ],
     );
     await pumpDesktopCard(tester);
-    await settleCounts(tester, until: find.text('3'));
 
     for (final (title, value) in [
-      ('Proxy group', '1'),
+      ('Groups', '1'),
       ('Proxies', '7'),
       ('Rules', '3'),
     ]) {
@@ -431,7 +561,7 @@ void main() {
   testWidgets('tapping the card shows what the Core was handed', (
     tester,
   ) async {
-    await writeAppliedConfig(tester);
+    recordAppliedCounts();
     setUpProfiles(
       [_profile(1), _profile(2)],
       overrides: [
@@ -457,7 +587,7 @@ void main() {
     );
     expect(find.byTooltip('Update'), findsOneWidget);
     for (final (title, value) in [
-      ('Proxy group', '1'),
+      ('Groups', '1'),
       ('Proxies', '7'),
       ('Rules', '3'),
     ]) {
@@ -479,7 +609,7 @@ void main() {
     const name =
         'a_script_whose_name_runs_on_without_any_spaces_'
         '远远超出这一行的宽度_and_keeps_going_until_it_is_cut.js';
-    await writeAppliedConfig(tester);
+    recordAppliedCounts();
     setUpProfiles(
       [_profile(1).copyWith(scriptId: 9)],
       overrides: [
@@ -527,10 +657,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(CustomProfileView), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey<Illustration>(NullStatusIllustration.profile)),
-      findsNothing,
-    );
+    expect(find.byType(ActivityIndicator), findsOneWidget);
+
+    await tester.pumpAndSettle();
     expect(
       find.descendant(
         of: find.byType(CustomProfileView),
@@ -538,8 +667,6 @@ void main() {
       ),
       findsWidgets,
     );
-
-    await tester.pumpAndSettle();
     expect(find.byType(NullStatus), findsOneWidget);
     expect(find.byType(ProfileDetailSheet), findsNothing);
     final sheet = find.byType(NestedPagedSheet);
@@ -561,11 +688,7 @@ void main() {
 
   test('counts provider proxies but not provider rules', () {
     final stats = profileStatsOf(
-      configCountsOf({
-        'proxies': [{}],
-        'proxy-groups': [{}, {}],
-        'rules': ['MATCH,DIRECT'],
-      }),
+      (groups: 2, proxies: 1, rules: 1),
       [_provider('nodes', 'Proxy', 4), _provider('ads', 'Rule', 900)],
     );
 

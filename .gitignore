@@ -67,11 +67,12 @@ docs/
 /libclash/
 /android/app/src/main/jniLibs/
 /services/helper/target
+/android/core/jni/target
 /macos/**/Package.resolved
 /macos/build/
 /env.json
 /core_sha256.json
-/plugins/rust_api/.claude/
+/plugins/native/.claude/
 /issue-triage/
 devtools_options.yaml
 
@@ -79,3 +80,4 @@ devtools_options.yaml
 .fvm/
 .fvmrc
 /coverage/lcov.info
+

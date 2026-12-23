@@ -4,6 +4,7 @@ import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/views/dashboard/widgets/outbound_mode.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -15,9 +16,9 @@ Glyph _glyphOf(HotAction action) {
     HotAction.start => AppGlyphs.playPause(0),
     HotAction.exit => AppGlyphs.close,
     HotAction.mode => AppGlyphs.split,
-    HotAction.ruleMode => AppGlyphs.rules,
-    HotAction.globalMode => AppGlyphs.language,
-    HotAction.directMode => AppGlyphs.target,
+    HotAction.ruleMode => outboundModeGlyphOf(Mode.rule),
+    HotAction.globalMode => outboundModeGlyphOf(Mode.global),
+    HotAction.directMode => outboundModeGlyphOf(Mode.direct),
     HotAction.proxy => AppGlyphs.shuffle,
     HotAction.tun => AppGlyphs.vpn,
     HotAction.copyEnv => AppGlyphs.code,
@@ -107,7 +108,7 @@ class HotKeyView extends StatelessWidget {
     return BaseScaffold(
       title: appLocalizations.hotkeyManagement,
       body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
+        padding: context.listInsets.page().copyWith(
           top: context.contentTopPadding,
           bottom: 20 + context.bottomInset,
         ),
@@ -134,7 +135,10 @@ class _HotKeyIntro extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: EdgeInsets.symmetric(
+        horizontal: context.listInsets.leading,
+        vertical: listRowVerticalPadding,
+      ),
       decoration: ShapeDecoration(
         color: context.raisedSurfaceLevel.colorOf(colorScheme),
         shape: AppShape.xl,
@@ -163,6 +167,8 @@ class _HotKeyItem extends ConsumerWidget {
   final HotAction action;
   final ShortcutLabels labels;
 
+  static const _removeGlyphSize = 20.0;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
@@ -173,7 +179,13 @@ class _HotKeyItem extends ConsumerWidget {
     );
     final key = hotKeyAction.key;
     return DecorationListItem(
-      contentPadding: EdgeInsets.only(left: 16, right: key == null ? 16 : 6),
+      contentPadding: EdgeInsetsDirectional.only(
+        start: context.listInsets.leading,
+        end: key == null
+            ? context.listInsets.trailing
+            : context.listInsets.trailing -
+                  IconButton.edgeInsetOf(context, glyphSize: _removeGlyphSize),
+      ),
       leading: GlyphIcon(_glyphOf(action)),
       title: Text(action.label, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: failure == null
@@ -207,7 +219,10 @@ class _HotKeyItem extends ConsumerWidget {
                   onPressed: () {
                     _saveBinding(ref, HotKeyAction(action: action));
                   },
-                  icon: const GlyphIcon(AppGlyphs.close, size: 20),
+                  icon: const GlyphIcon(
+                    AppGlyphs.close,
+                    size: _removeGlyphSize,
+                  ),
                 ),
               ],
             ),

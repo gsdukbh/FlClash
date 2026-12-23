@@ -1,5 +1,6 @@
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/features/form/form.dart';
+import 'package:fl_clash/models/custom_profile_issues.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -153,7 +154,13 @@ class _ProxyDialerItem extends ConsumerWidget {
     return DecorationListItem(
       invalid: issues.isNotEmpty,
       onPressed: onPressed,
-      contentPadding: const EdgeInsets.only(left: 16, right: 8),
+      contentPadding: EdgeInsetsDirectional.only(
+        start: context.listInsets.leading,
+        end: issues.isEmpty
+            ? context.listInsets.leading
+            : context.listInsets.trailing -
+                  MinIconButtonTheme.edgeInsetOf(context),
+      ),
       title: TooltipText(
         text: Text(proxy.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),

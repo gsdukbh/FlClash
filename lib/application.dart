@@ -16,7 +16,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:rust_api/rust_api.dart' show NetworkState;
+import 'package:native/native.dart' show NetworkState;
 
 import 'pages/pages.dart';
 
@@ -44,7 +44,7 @@ Widget buildManagerStack({
             child: HotKeyManager(child: ProxyManager(child: state)),
           ),
         )
-      : AndroidManager(child: TileManager(child: state));
+      : AndroidManager(child: state);
   return AppEnvManager(
     child: LocaleManager(child: ThemeManager(child: platformState)),
   );
@@ -77,7 +77,7 @@ class ApplicationState extends ConsumerState<Application> {
       }
       _autoUpdateProfilesTask();
       _initLink();
-      if (!safeModeBuild) {
+      if (!developerBuild) {
         unawaited(app?.initShortcuts());
       }
     });
@@ -114,9 +114,7 @@ class ApplicationState extends ConsumerState<Application> {
 
   void _autoUpdateProfilesTask() {
     _autoUpdateProfilesTaskTimer = Timer(const Duration(minutes: 20), () async {
-      await ref.read(profilesActionProvider.notifier).autoUpdateProfiles();
       await ref.read(resourcesActionProvider.notifier).autoUpdate();
-      await ref.read(mitmModulesActionProvider.notifier).autoUpdate();
       if (!mounted) {
         return;
       }
@@ -129,19 +127,19 @@ class ApplicationState extends ConsumerState<Application> {
       'connectivityChanged wifi: ${state.wifi} vpn: ${state.vpn}',
     );
     unawaited(ref.read(systemActionProvider.notifier).updateLocalIp());
-    final hasVpn = state.vpn;
-    if (_preHasVpn == hasVpn) {
+    if (_preHasVpn == state.vpn) {
       ref.read(routeTrackerProvider.notifier).bumpHostEpoch();
-      // Android's NetworkObserver tells the Core about a new network itself.
-      if (system.isDesktop) {
-        debouncer.call(
-          FunctionTag.networkChange,
-          ref.read(coreActionProvider.notifier).reportNetworkChange,
-          duration: const Duration(milliseconds: 200),
-        );
-      }
     }
-    _preHasVpn = hasVpn;
+    _preHasVpn = state.vpn;
+    // Android's NetworkObserver tells the Core about a new network itself.
+    if (system.isDesktop) {
+      debouncer.call(
+        FunctionTag.networkChange,
+        ref.read(coreActionProvider.notifier).reportNetworkChange,
+        args: [state.uplink],
+        duration: const Duration(milliseconds: 200),
+      );
+    }
   }
 
   @override
@@ -153,7 +151,7 @@ class ApplicationState extends ConsumerState<Application> {
         );
         final themeProps = ref.watch(themeSettingProvider);
         final textScale = themeProps.textScale;
-        return PrismApp(
+        final prismApp = PrismApp(
           debugShowCheckedModeBanner: false,
           navigatorKey: globalState.navigatorKey,
           onNavigationNotification: (_) => true,
@@ -170,7 +168,7 @@ class ApplicationState extends ConsumerState<Application> {
               child: child!,
             );
           },
-          title: appName,
+          title: appTitle(developerBuild: ref.watch(isDeveloperBuildProvider)),
           locale: getLocaleForString(locale),
           supportedLocales: AppLocalizations.supportedLocales,
           themeMode: themeProps.themeMode,
@@ -194,6 +192,13 @@ class ApplicationState extends ConsumerState<Application> {
             builder: (_) => KeyboardInsetHold(child: child!),
           ),
         );
+        final desktopWindow = window;
+        return desktopWindow == null
+            ? prismApp
+            : HiddenWindowFocusGuard(
+                shown: desktopWindow.shown,
+                child: prismApp,
+              );
       },
       child: const HomePage(),
     );

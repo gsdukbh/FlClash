@@ -55,6 +55,11 @@ final class FakeDesktopCoreTransport implements DesktopCoreTransport {
   @override
   Stream<Uint8List> get frames => _frameController.stream;
 
+  /// Makes the next bind hang, as one that never returns does; an open while
+  /// the transport is starting gets the bind already under way.
+  bool hangOpen = false;
+  Future<void>? _opening;
+
   @override
   Future<void> open() async {
     if (state == DesktopTransportState.closed) {
@@ -64,7 +69,14 @@ final class FakeDesktopCoreTransport implements DesktopCoreTransport {
         state == DesktopTransportState.connected) {
       return;
     }
+    if (state == DesktopTransportState.starting && _opening != null) {
+      return _opening;
+    }
     state = DesktopTransportState.starting;
+    await (_opening = hangOpen ? Completer<void>().future : _awaitReady());
+  }
+
+  Future<void> _awaitReady() async {
     final event = await events.firstWhere(
       (event) => event is TransportReady || event is TransportFailed,
     );
@@ -76,6 +88,7 @@ final class FakeDesktopCoreTransport implements DesktopCoreTransport {
   @override
   Future<void> reset() async {
     resetCount++;
+    _opening = null;
     final connection = _connection;
     _connection = null;
     _failure = null;
@@ -123,11 +136,21 @@ final class FakeDesktopCoreTransport implements DesktopCoreTransport {
     _eventController.add(_failure!);
   }
 
+  final List<String> expectedSessions = [];
+
+  @override
+  void expectSession(String sessionId) => expectedSessions.add(sessionId);
+
+  /// Holds back the answer of a wait that already has its connection, so a
+  /// test can drop that connection before the waiter sees it.
+  Completer<void>? connectionAnswerGate;
+
   @override
   Future<TransportConnected> waitUntilConnected(Duration timeout) {
     final connection = _connection;
     if (connection != null) {
-      return Future.value(connection);
+      return connectionAnswerGate?.future.then((_) => connection) ??
+          Future.value(connection);
     }
     final failure = _failure;
     if (failure != null) {
@@ -157,6 +180,15 @@ final class FakeDesktopCoreTransport implements DesktopCoreTransport {
       Error.throwWithStackTrace(error, StackTrace.current);
     }
     sentMessages.add(utf8.decode(frame));
+  }
+
+  @override
+  bool sendTo(List<int> frame, int generation) {
+    if (_connection?.generation != generation) {
+      return false;
+    }
+    send(frame);
+    return true;
   }
 
   @override
@@ -193,6 +225,12 @@ final class FakeProcessLease implements CoreProcessLease {
   final int pid;
 
   CoreProcessStopResult stopResult;
+
+  /// What a forced stop answers; the plain [stopResult] when null.
+  CoreProcessStopResult? forceStopResult;
+  Object? forceStopError;
+  Object? stopError;
+  final List<({Duration timeout, bool force})> stops = [];
   Completer<void>? stopGate;
   final Completer<void> _stopStarted = Completer<void>();
   int stopCount = 0;
@@ -201,21 +239,33 @@ final class FakeProcessLease implements CoreProcessLease {
     required this.owner,
     required this.pid,
     this.sessionId = '0123456789abcdef0123456789abcdef',
-    this.stopResult = const CoreProcessStopResult(
-      stopped: true,
-      exitConfirmed: true,
-    ),
+    this.stopResult = const CoreProcessStopResult(exitConfirmed: true),
   });
 
   Future<void> get stopStarted => _stopStarted.future;
 
   @override
-  Future<CoreProcessStopResult> stop(Duration timeout) async {
+  Future<CoreProcessStopResult> stop(
+    Duration timeout, {
+    bool force = false,
+  }) async {
     stopCount++;
+    stops.add((timeout: timeout, force: force));
     if (!_stopStarted.isCompleted) {
       _stopStarted.complete();
     }
     await stopGate?.future;
+    if (force) {
+      final error = forceStopError;
+      if (error != null) {
+        Error.throwWithStackTrace(error, StackTrace.current);
+      }
+      return forceStopResult ?? stopResult;
+    }
+    final error = stopError;
+    if (error != null) {
+      Error.throwWithStackTrace(error, StackTrace.current);
+    }
     return stopResult;
   }
 }
@@ -255,12 +305,16 @@ final class FakeLauncher implements CoreProcessLauncher {
 final class MutableLauncherResolver implements DesktopCoreLauncherResolver {
   CoreProcessLauncher launcher;
   int resolveCount = 0;
+  final List<Object?> helperDemands = [];
+  Completer<void>? resolveGate;
 
   MutableLauncherResolver(this.launcher);
 
   @override
-  Future<CoreProcessLauncher> resolve() async {
+  Future<CoreProcessLauncher> resolve({required Object? helperDemand}) async {
     resolveCount++;
+    helperDemands.add(helperDemand);
+    await resolveGate?.future;
     return launcher;
   }
 }

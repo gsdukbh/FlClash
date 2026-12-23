@@ -86,6 +86,38 @@ Finder _inGroup(String tooltip) => find.ancestor(
 );
 
 void main() {
+  testWidgets(
+    'keywords stand under the bar with their caption until none are left',
+    (tester) async {
+      final keywords = ValueNotifier([
+        ScaffoldKeyword(key: 'a', label: 'alpha', onDeleted: () {}),
+        ScaffoldKeyword(key: 'b', label: 'beta', onDeleted: () {}),
+      ]);
+      addTearDown(keywords.dispose);
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          child: Scaffold(
+            title: 'Page',
+            keywords: keywords,
+            keywordsCaption: const Text('Two selected'),
+            body: const SizedBox.expand(),
+          ),
+        ),
+      );
+
+      expect(find.text('alpha'), findsOneWidget);
+      expect(find.text('beta'), findsOneWidget);
+      expect(find.text('Two selected'), findsOneWidget);
+
+      keywords.value = const [];
+      await tester.pump();
+
+      expect(find.text('alpha'), findsNothing);
+      expect(find.text('Two selected'), findsNothing);
+    },
+  );
+
   testWidgets('a bar with three buttons groups two beside the third', (
     tester,
   ) async {
@@ -116,9 +148,30 @@ void main() {
     expect(_inGroup('More'), findsNothing);
   });
 
+  testWidgets('a wide bar keeps three actions beside overflow', (tester) async {
+    setTestView(tester, const Size(920, 600));
+    await _pumpBar(
+      tester,
+      hasSearch: true,
+      primary: 'Delay test',
+      icons: ['Locate', 'Filter'],
+      menuItems: ['Settings'],
+    );
+    expect(_barButtons(tester), ['Search', 'Delay test', 'Locate', 'More']);
+    expect(_inGroup('Search'), findsNothing);
+    expect(_inGroup('Delay test'), findsOneWidget);
+    expect(_inGroup('Locate'), findsOneWidget);
+    await _openMenu(tester);
+    expect(_menuLabels(tester, ['Locate', 'Filter', 'Settings']), [
+      'Filter',
+      'Settings',
+    ]);
+  });
+
   testWidgets('past three a bar without search keeps two actions', (
     tester,
   ) async {
+    setTestView(tester, const Size(390, 800));
     final taps = await _pumpBar(
       tester,
       primary: 'Add',
@@ -141,6 +194,7 @@ void main() {
   testWidgets('past three a searchable bar keeps its primary action', (
     tester,
   ) async {
+    setTestView(tester, const Size(390, 800));
     await _pumpBar(
       tester,
       hasSearch: true,
@@ -159,6 +213,7 @@ void main() {
   });
 
   testWidgets('a running action folds in disabled', (tester) async {
+    setTestView(tester, const Size(390, 800));
     final taps = await _pumpBar(
       tester,
       primary: 'Add',
@@ -179,9 +234,77 @@ void main() {
     expect(taps, isEmpty);
   });
 
+  Future<List<String>> pumpMenuAction(
+    WidgetTester tester, {
+    required List<String> icons,
+  }) async {
+    final taps = <String>[];
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        child: Scaffold(
+          title: 'Page',
+          searchState: AppBarSearchState(onSearch: (_) {}),
+          iconActions: [
+            for (final label in icons)
+              IconButtonData(
+                glyph: AppGlyphs.add,
+                onPressed: () => taps.add(label),
+                tooltip: label,
+              ),
+            IconButtonData(
+              glyph: AppGlyphs.filter,
+              onPressed: null,
+              tooltip: 'Filter',
+              menuItems: () => [
+                PopupMenuItem(label: 'Info', onPressed: () => taps.add('Info')),
+              ],
+            ),
+          ],
+          menuItems: [PopupMenuItem(label: 'Settings', onPressed: () {})],
+          body: const SizedBox.expand(),
+        ),
+      ),
+    );
+    return taps;
+  }
+
+  testWidgets('a grouped button opens its own menu', (tester) async {
+    final taps = await pumpMenuAction(tester, icons: []);
+
+    expect(_barButtons(tester), ['Search', 'Filter', 'More']);
+    expect(_inGroup('Search'), findsOneWidget);
+    expect(_inGroup('Filter'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Filter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsNothing);
+    await tester.tap(find.text('Info'));
+    await tester.pumpAndSettle();
+    expect(taps, ['Info']);
+  });
+
+  testWidgets('a folded menu button opens its menu from the overflow', (
+    tester,
+  ) async {
+    setTestView(tester, const Size(390, 800));
+    final taps = await pumpMenuAction(tester, icons: ['Locate']);
+
+    expect(_barButtons(tester), ['Search', 'Locate', 'More']);
+
+    await _openMenu(tester);
+    expect(_menuLabels(tester, ['Filter', 'Settings']), ['Filter', 'Settings']);
+    await tester.tap(find.text('Filter'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Info'));
+    await tester.pumpAndSettle();
+    expect(taps, ['Info']);
+  });
+
   testWidgets('a selection keeps its actions grouped beside the search', (
     tester,
   ) async {
+    setTestView(tester, const Size(400, 800));
     final taps = await _pumpBar(
       tester,
       hasSearch: true,
@@ -218,6 +341,7 @@ void main() {
   testWidgets('a selection groups two actions and stands the rest apart', (
     tester,
   ) async {
+    setTestView(tester, const Size(400, 800));
     await _pumpBar(
       tester,
       hasSearch: true,
@@ -272,6 +396,7 @@ void main() {
   testWidgets('a status stands before the buttons and takes a slot', (
     tester,
   ) async {
+    setTestView(tester, const Size(390, 800));
     const status = Key('status');
     IconButtonData action(String label) =>
         IconButtonData(glyph: AppGlyphs.add, onPressed: () {}, tooltip: label);

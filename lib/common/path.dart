@@ -1,7 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/common/datetime.dart';
+import 'package:fl_clash/common/future.dart';
+import 'package:fl_clash/common/release_asset.dart';
+import 'package:fl_clash/common/snowflake.dart';
+import 'package:fl_clash/common/system.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
@@ -62,7 +67,7 @@ class AppPath {
   }
 
   String get corePath {
-    return join(executableDirPath, 'FlClashCore$executableExtension');
+    return join(executableDirPath, '$coreFileName$executableExtension');
   }
 
   String get helperPath {
@@ -84,9 +89,20 @@ class AppPath {
     return join(mHomeDirPath, 'database.sqlite');
   }
 
+  Future<String> get usageDatabasePath async {
+    final mHomeDirPath = await homeDirPath;
+    return join(mHomeDirPath, 'usage.sqlite');
+  }
+
   Future<String> get tempFilePath async {
     final mTempDir = await _tempDir.value;
     return join(mTempDir.path, 'temp$uniqueId');
+  }
+
+  /// A file the Core is asked to read: an elevated Core reads only inside its
+  /// home directory, so it cannot sit in the system temporary directory.
+  Future<String> get coreTempFilePath async {
+    return join(await homeDirPath, coreTempDirectoryName, 'temp$uniqueId');
   }
 
   /// On Android the app's external downloads directory, the one the system
@@ -103,11 +119,6 @@ class AppPath {
     return join(homeDirPath, 'FlClash.lock');
   }
 
-  Future<String> get configFilePath async {
-    final mHomeDirPath = await homeDirPath;
-    return join(mHomeDirPath, 'config.yaml');
-  }
-
   Future<String> get sharedPreferencesPath async {
     final directory = await _dataDir.value;
     return join(directory.path, 'shared_preferences.json');
@@ -120,6 +131,14 @@ class AppPath {
 
   Future<String> getProfilePath(String fileName) async {
     return join(await profilesPath, '$fileName.yaml');
+  }
+
+  Future<String> get profileSourcesDirPath async {
+    return join(await profilesPath, profileSourcesDirectoryName);
+  }
+
+  Future<String> getProfileSourcePath(String name) async {
+    return join(await profileSourcesDirPath, '$name.yaml');
   }
 
   Future<String> get scriptsDirPath async {
@@ -165,9 +184,14 @@ class AppPath {
     return join(directory, providersDirectoryName);
   }
 
+  /// Where the Core keeps the files of a profile's providers, one directory
+  /// per [proxiesProviderDirectoryName] and [rulesProviderDirectoryName].
+  Future<String> getProfileProvidersPath(int profileId) async {
+    return join(await getProvidersRootPath(), profileId.toString());
+  }
+
   Future<String> getProviderDirPath(int profileId, String type) async {
-    final directory = await getProvidersRootPath();
-    return join(directory, profileId.toString(), type);
+    return join(await getProfileProvidersPath(profileId), type);
   }
 
   Future<void> ensureProviderDirs(int profileId) async {

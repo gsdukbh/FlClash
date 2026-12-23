@@ -91,6 +91,37 @@ void main() {
     expect(find.text('Page'), findsNothing);
   });
 
+  testWidgets('ListItem.open builds its page only once it opens', (
+    tester,
+  ) async {
+    var built = 0;
+    await tester.pumpWidget(
+      TestApp(
+        overrides: [_viewSizeOverride],
+        child: HostScaffold(
+          body: generateSection(
+            items: [
+              ListItem.open(
+                title: const Text('Lazy'),
+                builder: (_) {
+                  built++;
+                  return const Text('Page');
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(built, 0);
+
+    await tester.tap(find.text('Lazy'));
+    await tester.pumpAndSettle();
+    expect(find.text('Page'), findsOneWidget);
+    expect(built, greaterThan(0));
+  });
+
   testWidgets('ListItem takes the grouped card inside a V3 section', (
     tester,
   ) async {
@@ -258,6 +289,7 @@ void main() {
 
     expect(find.text('en'), findsOneWidget);
     expect(find.byGlyph(AppGlyphs.picker), findsOneWidget);
+    expect(tester.widget<PopupAnchor>(find.byType(PopupAnchor)).bare, isTrue);
 
     await tester.tap(find.text('Language'));
     await tester.pumpAndSettle();
@@ -373,6 +405,42 @@ void main() {
     expect(find.text('Reset'), findsOneWidget);
   });
 
+  for (final (asked, keyboardType, helped) in [
+    ('a url', TextInputType.url, false),
+    ('no keyboard type', null, true),
+  ]) {
+    testWidgets('InputDialog asked for $asked sets the keyboard to match', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        TestApp(
+          overrides: [_viewSizeOverride],
+          child: Builder(
+            builder: (context) {
+              return FilledButton(
+                onPressed: () => showDialog<String>(
+                  context: context,
+                  builder: (_) => InputDialog(
+                    title: 'Value',
+                    value: '',
+                    keyboardType: keyboardType,
+                  ),
+                ),
+                child: const Text('Open'),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<EditableText>(find.byType(EditableText));
+      expect(field.autocorrect, helped);
+      expect(field.enableIMEPersonalizedLearning, helped);
+    });
+  }
+
   testWidgets('InputDialog grows with a long value instead of scrolling it', (
     tester,
   ) async {
@@ -435,6 +503,8 @@ void main() {
     await tester.pump();
     expect(editable().obscureText, isFalse);
     expect(editable().maxLines, 5);
+    expect(editable().autocorrect, isFalse);
+    expect(editable().enableIMEPersonalizedLearning, isFalse);
 
     await tester.tap(find.byTooltip('Hide password'));
     await tester.pump();
@@ -471,6 +541,9 @@ void main() {
 
     await tester.tap(find.text('Scalar'));
     await tester.pumpAndSettle();
+    final input = tester.widget<EditableText>(find.byType(EditableText));
+    expect(input.autocorrect, isFalse);
+    expect(input.enableIMEPersonalizedLearning, isFalse);
     await tester.tap(find.text('Confirm'));
     await tester.pump();
     expect(find.byType(EntryDialog<String>), findsOneWidget);
@@ -613,6 +686,95 @@ void main() {
     expect(result(), isNull);
   });
 
+  testWidgets('ListEditView saves unsaved items when told to on the way out', (
+    tester,
+  ) async {
+    final result = await openListEditView(tester);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Confirm'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('open'), findsOneWidget);
+    expect(result(), ['a', 'b', 'c']);
+  });
+
+  testWidgets(
+    'ListEditView resets to the items it opened with once confirmed',
+    (tester) async {
+      await openListEditView(tester);
+
+      await tester.tap(find.byTooltip('Reset'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('This page has changes. Are you sure you want to reset?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('c'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Reset'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Reset'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('c'), findsNothing);
+      expect(find.text('a'), findsOneWidget);
+      expect(find.byTooltip('Save'), findsNothing);
+      expect(find.byTooltip('Reset'), findsNothing);
+    },
+  );
+
+  testWidgets('ListEditView leaves selection on back rather than the page', (
+    tester,
+  ) async {
+    await openListEditView(tester);
+
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pump();
+    expect(find.byGlyph(AppGlyphs.delete), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(find.byGlyph(AppGlyphs.delete), findsNothing);
+    expect(find.text('Save the changes?'), findsNothing);
+    expect(find.text('c'), findsOneWidget);
+  });
+
+  testWidgets('ListEditView flags an item its validator rejects, in the list '
+      'and in the add dialog', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: TestApp(
+          overrides: [_viewSizeOverride],
+          child: ListEditView(
+            title: 'Items',
+            items: const ['a', '-b'],
+            titleBuilder: _textBuilder,
+            itemMaxLength: 4,
+            itemValidator: (item) =>
+                item.startsWith('-') ? 'No leading dash' : null,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('No leading dash'), findsOneWidget);
+
+    await _openAddMenuItem(tester, 'Add');
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(find.text('Value cannot be empty'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextFormField), '-c');
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(find.text('No leading dash'), findsNWidgets(2));
+    expect(find.text('-c'), findsOneWidget);
+  });
+
   testWidgets('MapEditView adds, reorders, selects, and deletes entries', (
     tester,
   ) async {
@@ -648,7 +810,13 @@ void main() {
 
     await _openAddMenuItem(tester, 'Add');
     final fields = find.byType(TextFormField);
-    await tester.tap(find.byTooltip('Confirm'));
+    final inputs = tester.widgetList<EditableText>(find.byType(EditableText));
+    expect(inputs, hasLength(2));
+    for (final input in inputs) {
+      expect(input.autocorrect, isFalse);
+      expect(input.enableIMEPersonalizedLearning, isFalse);
+    }
+    await tester.tap(find.widgetWithText(TextButton, 'Confirm'));
     await tester.pumpAndSettle();
     expect(find.text('Key cannot be empty'), findsOneWidget);
     await tester.enterText(fields.first, 'a');
@@ -656,7 +824,7 @@ void main() {
     expect(find.text('Key already exists'), findsOneWidget);
     await tester.enterText(fields.first, 'ccccc');
     await tester.enterText(fields.last, '33333');
-    await tester.tap(find.byTooltip('Confirm'));
+    await tester.tap(find.widgetWithText(TextButton, 'Confirm'));
     await tester.pumpAndSettle();
     expect(find.text('cccc'), findsOneWidget);
     expect(find.text('3333'), findsOneWidget);
@@ -822,6 +990,9 @@ Future<void> _openAddMenuItem(WidgetTester tester, String label) async {
 Future<({EditorPage editor, BuildContext context})> _openQuickEdit(
   WidgetTester tester,
 ) async {
+  final ready = editorNativeReady;
+  editorNativeReady = () => false;
+  addTearDown(() => editorNativeReady = ready);
   await _openAddMenuItem(tester, 'Quick edit');
   return (
     editor: tester.widget<EditorPage>(find.byType(EditorPage)),

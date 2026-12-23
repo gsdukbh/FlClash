@@ -1,74 +1,10 @@
 import 'dart:convert';
 
-import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('SetupParams', () {
-    test('fromJson uses snake-case keys', () {
-      final json = {
-        'selected-map': {'G1': 'P1'},
-        'options': {'test-url': 'http://test.com', 'skip-cert-verify': true},
-      };
-      final params = SetupParams.fromJson(json);
-      expect(params.selectedMap, {'G1': 'P1'});
-      expect(params.options.testUrl, 'http://test.com');
-      expect(params.options.skipCertVerify, isTrue);
-    });
-
-    test('toJson uses snake-case keys', () {
-      const params = SetupParams(
-        selectedMap: {'G1': 'P1'},
-        options: CoreOptions(testUrl: 'http://t.com'),
-      );
-      final json = jsonDecode(jsonEncode(params)) as Map<String, Object?>;
-      expect(json['selected-map'], {'G1': 'P1'});
-      expect(json['options'], {
-        'test-url': 'http://t.com',
-        'skip-cert-verify': false,
-        'delay-test-timeout': defaultDelayTestTimeout,
-        'mitm-capture': false,
-      });
-    });
-  });
-
-  group('UpdateParams', () {
-    test('fromJson with all fields', () {
-      final json = {
-        'tun': {'enable': true},
-        'mixed-port': 7890,
-        'allow-lan': true,
-        'find-process-mode': 'strict',
-        'mode': 'rule',
-        'log-level': 'info',
-        'ipv6': false,
-        'tcp-concurrent': false,
-        'external-controller': '',
-        'unified-delay': false,
-        'options': {'test-url': 'http://t.com'},
-      };
-      final params = UpdateParams.fromJson(json);
-      expect(params.mixedPort, 7890);
-      expect(params.allowLan, true);
-      expect(params.mode, Mode.rule);
-      expect(params.logLevel, LogLevel.info);
-    });
-  });
-
-  group('InitParams', () {
-    test('fromJson and toJson', () {
-      final json = {'home-dir': '/data/clash', 'version': 3};
-      final params = InitParams.fromJson(json);
-      expect(params.homeDir, '/data/clash');
-      expect(params.version, 3);
-      final restored = jsonDecode(jsonEncode(params.toJson()));
-      expect(restored['home-dir'], '/data/clash');
-      expect(restored['version'], 3);
-    });
-  });
-
   group('VpnOptions.effective', () {
     const options = VpnOptions(
       enable: true,
@@ -84,20 +20,31 @@ void main() {
       allowBypass: true,
       systemProxy: true,
       bypassDomain: ['localhost'],
-      stack: 'mixed',
       routeAddress: ['0.0.0.0/0'],
       mtu: 9000,
     );
 
+    test('old VPN settings and snapshots retain defaults', () {
+      expect(VpnProps.fromJson({}).inet4Address, '');
+      expect(VpnProps.fromJson(null).inet6Address, '');
+      final old = options.toJson()
+        ..remove('inet4Address')
+        ..remove('inet6Address');
+      expect(VpnOptions.fromJson(jsonDecode(jsonEncode(old))), options);
+      final custom = options.copyWith(inet6Address: 'fd11::1/126');
+      expect(custom.effective, options.effective);
+      expect(custom.copyWith(ipv6: true).effective.inet6Address, 'fd11::1/126');
+    });
+
     test('tells apart every option the tunnel is built from', () {
       final changes = [
+        options.copyWith(inet4Address: '10.1.0.1/24'),
         options.copyWith(port: 7891),
         options.copyWith(ipv6: true),
         options.copyWith(dnsHijacking: true),
         options.copyWith(allowBypass: false),
         options.copyWith(systemProxy: false),
         options.copyWith(bypassDomain: const ['example.com']),
-        options.copyWith(stack: 'gvisor'),
         options.copyWith(routeAddress: const ['10.0.0.0/8']),
         options.copyWith(mtu: 1500),
         options.copyWith(congestionController: 'bbr'),
@@ -157,21 +104,9 @@ void main() {
       final proxyOnly = options.copyWith(enable: false);
 
       expect(
-        proxyOnly.copyWith(ipv6: true, stack: 'gvisor', mtu: 1500).effective,
+        proxyOnly.copyWith(ipv6: true, mtu: 1500).effective,
         proxyOnly.effective,
       );
-    });
-  });
-
-  group('ChangeProxyParams', () {
-    test('fromJson and toJson use snake-case', () {
-      final json = {'group-name': 'Proxy', 'proxy-name': 'auto'};
-      final params = ChangeProxyParams.fromJson(json);
-      expect(params.groupName, 'Proxy');
-      expect(params.proxyName, 'auto');
-      final out = params.toJson();
-      expect(out['group-name'], 'Proxy');
-      expect(out['proxy-name'], 'auto');
     });
   });
 
@@ -189,24 +124,6 @@ void main() {
     test('null value', () {
       final delay = Delay.fromJson({'name': 'P1', 'url': 'test.com'});
       expect(delay.value, null);
-    });
-  });
-
-  group('ProxiesData', () {
-    test('fromJson with proxies and all list', () {
-      final json = {
-        'proxies': {
-          'G1': {
-            'type': 'Selector',
-            'now': 'auto',
-            'all': ['auto', 'P1'],
-          },
-        },
-        'all': ['G1'],
-      };
-      final data = ProxiesData.fromJson(json);
-      expect(data.all, ['G1']);
-      expect(data.proxies['G1'], isA<Map>());
     });
   });
 
@@ -246,14 +163,6 @@ void main() {
     });
   });
 
-  group('CoreEvent', () {
-    test('fromJson with type and data', () {
-      final event = CoreEvent.fromJson({'type': 'log', 'data': 'test log'});
-      expect(event.type, CoreEventType.log);
-      expect(event.data, 'test log');
-    });
-  });
-
   group('MitmExchange', () {
     test('reads a request still waiting on its response', () {
       final exchange = MitmExchange.fromJson({
@@ -279,6 +188,11 @@ void main() {
           {'kind': 'url-rewrite', 'detail': 'header'},
           {'kind': 'script', 'phase': 'request', 'detail': 'sign'},
         ],
+        'route': {
+          'rule': 'URLRegex',
+          'rule-payload': '^https://a\\.test/new',
+          'chains': ['A', 'G'],
+        },
       });
 
       expect(exchange.originalUrl, 'https://a.test/old');
@@ -286,6 +200,18 @@ void main() {
       expect(exchange.responseHeader, isEmpty);
       expect(exchange.actions.last.phase, 'request');
       expect(exchange.error, isEmpty);
+      expect(
+        exchange.route,
+        const MitmRoute(
+          rule: 'URLRegex',
+          rulePayload: r'^https://a\.test/new',
+          chains: ['A', 'G'],
+        ),
+      );
+      expect(
+        MitmExchange.fromJson({'id': 4, 'start': '2026-10-28T00:00:00Z'}).route,
+        isNull,
+      );
     });
 
     test('a body reads with its flags left out', () {

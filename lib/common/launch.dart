@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fl_clash/plugins/app.dart';
 import 'package:flutter/foundation.dart';
-import 'package:rust_api/rust_api.dart' as rust_api;
+import 'package:flutter/services.dart';
+import 'package:native/native.dart' as native;
 
 import 'constant.dart';
 import 'system.dart';
@@ -17,18 +19,37 @@ class _SystemAutostartEntry implements AutostartEntry {
   const _SystemAutostartEntry();
 
   @override
-  Future<bool> isEnabled() => rust_api.isAutostartEnabled(
+  Future<bool> isEnabled() => AutoLaunch.isAutostartEnabled(
     id: appName,
     executable: Platform.resolvedExecutable,
   );
 
   @override
-  Future<bool> setEnabled(bool enabled) => rust_api.setAutostart(
+  Future<bool> setEnabled(bool enabled) => AutoLaunch.setAutostart(
     id: appName,
     displayName: appName,
     executable: Platform.resolvedExecutable,
     enabled: enabled,
   );
+}
+
+class AndroidAutostartEntry implements AutostartEntry {
+  const AndroidAutostartEntry();
+
+  @override
+  Future<bool> isEnabled() => _guarded(() => App().isBootRestoreEnabled());
+
+  @override
+  Future<bool> setEnabled(bool enabled) =>
+      _guarded(() => App().setBootRestore(enabled));
+
+  Future<bool> _guarded(Future<bool> Function() call) async {
+    try {
+      return await call();
+    } on PlatformException {
+      return false;
+    }
+  }
 }
 
 class AutoLaunch {
@@ -42,7 +63,22 @@ class AutoLaunch {
   }
 
   @visibleForTesting
-  static AutostartEntry entry = const _SystemAutostartEntry();
+  static AutostartEntry entry = system.isAndroid
+      ? const AndroidAutostartEntry()
+      : const _SystemAutostartEntry();
+
+  @visibleForTesting
+  static Future<bool> Function({required String id, required String executable})
+  isAutostartEnabled = native.isAutostartEnabled;
+
+  @visibleForTesting
+  static Future<bool> Function({
+    required String id,
+    required String displayName,
+    required String executable,
+    required bool enabled,
+  })
+  setAutostart = native.setAutostart;
 
   Future<bool> get isEnable => entry.isEnabled();
 
@@ -69,4 +105,6 @@ class AutoLaunch {
   }
 }
 
-final autoLaunch = system.isDesktop && !safeModeBuild ? AutoLaunch() : null;
+final autoLaunch = (system.isDesktop || system.isAndroid) && !developerBuild
+    ? AutoLaunch()
+    : null;

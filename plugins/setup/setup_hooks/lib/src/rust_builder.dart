@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import 'package:code_assets/code_assets.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import 'artifact_set.dart';
 import 'build_cache.dart';
 import 'fingerprint.dart';
 import 'options.dart';
@@ -17,31 +19,41 @@ class RustBuilder {
     required this.rootDir,
     required this.config,
     required this.cache,
-    required this.notice,
     this.harnessInputs = const [],
-  });
+    this.cargo = runCommandStream,
+    Map<String, String>? environment,
+  }) : _environment = environment ?? Platform.environment;
 
   final String rootDir;
   final BuildConfig config;
   final BuildCache cache;
-  final BuildNotice notice;
   final List<String> harnessInputs;
+  final StreamedCommand cargo;
+  final Map<String, String> _environment;
 
   String get _helperPath => p.join(rootDir, config.helperDir);
-  String get _outputPath => p.join(rootDir, config.outputDir);
+  String get _targetDir => cargoTargetDir(_helperPath, _environment);
 
-  Future<BuildExecution> build(Target target, String coreSha256) async {
-    final triple = target.rustTriple;
+  /// Where Cargo built the Helper pinned to [coreSha256] and told the name of the Core's
+  /// [library], and what that build read.
+  Future<({String path, List<String> inputs})> build(
+    Target target,
+    String coreSha256,
+    String library,
+  ) async {
+    final triple = target.triple;
     final args = [
       'build',
+      '--locked',
       '--target',
       triple,
-      if (target.goos == 'windows') ...['--features', 'windows-service'],
+      if (target.os == OS.windows) ...['--features', 'windows-service'],
       '--release',
     ];
     final env = {
       'CORE_SHA256': coreSha256,
-      'CORE_NAME': '${config.coreName}${target.executableExtension}',
+      'CORE_NAME': '$coreName${target.executableExtension}',
+      'CORE_LIBRARY': library,
       ...trimmedPathEnvironment(
         checkoutDir: rootDir,
         toolchainDir: _helperPath,
@@ -50,44 +62,33 @@ class RustBuilder {
     };
 
     final srcPath = p.join(
-      _helperPath,
-      'target',
+      _targetDir,
       triple,
       'release',
       'helper${target.executableExtension}',
     );
-    final destDir = p.join(_outputPath, target.platformDir);
-    final destPath = p.join(
-      destDir,
-      '${config.helperName}${target.executableExtension}',
-    );
-    return cache.run(
-      key: '${target.platformDir}-${target.goarch}-helper-release',
+    final inputs = await cache.run(
+      key: '${target.key}-helper-release',
       fingerprint: () => _calculateFingerprint(
         target: target,
         coreSha256: coreSha256,
         args: args,
         env: env,
       ),
-      primaryOutput: destPath,
-      notice: notice,
+      primaryOutput: srcPath,
       build: () async {
         _log.info('Building Rust helper: $target');
 
-        await runCommandStream(
+        await cargo(
           'cargo',
           args,
           workingDirectory: _helperPath,
           environment: env,
         );
-
-        ensureDir(destDir);
-        copyFile(srcPath, destPath);
-
-        _log.info('Built: $destPath');
-        return [destPath];
+        _log.info('Built: $srcPath');
       },
     );
+    return (path: srcPath, inputs: inputs);
   }
 
   Future<Fingerprint> _calculateFingerprint({
@@ -99,7 +100,7 @@ class RustBuilder {
     final builder = FingerprintBuilder(rootDir: rootDir)
       ..addValue('cache_schema', BuildCache.schemaVersion)
       ..addValue('kind', 'helper')
-      ..addValue('target', {'goos': target.goos, 'goarch': target.goarch})
+      ..addValue('target', target.triple)
       ..addValue('arguments', args)
       ..addValue('core_sha256', coreSha256)
       ..addValue('environment', {..._rustEnvironment(), ...env})

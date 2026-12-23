@@ -1,16 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:fl_clash/common/common.dart';
-import 'package:fl_clash/common/mitm_module.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:path/path.dart' show join;
 
 part 'clash_providers.dart';
 part 'converter.dart';
@@ -24,6 +23,7 @@ part 'mitm_modules.dart';
 part 'profiles.dart';
 part 'rules.dart';
 part 'scripts.dart';
+part 'table_ext.dart';
 
 @DriftDatabase(
   tables: [
@@ -55,16 +55,114 @@ part 'scripts.dart';
   ],
 )
 class Database extends _$Database {
-  Database([QueryExecutor? executor]) : super(executor ?? _openConnection());
+  Database([QueryExecutor? executor])
+    : _filePath = executor == null ? _appDatabasePath : null,
+      super(executor ?? _openConnection());
+
+  @visibleForTesting
+  Database.onFile(File file)
+    : _filePath = (() async => file.path),
+      super(_openFile(file));
+
+  final Future<String> Function()? _filePath;
+  Future<String?>? _resolvedPath;
+
+  static Future<String> _appDatabasePath() => appPath.databasePath;
 
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 27;
+
+  static QueryExecutor _openFile(File file) {
+    return NativeDatabase.createInBackground(
+      file,
+      setup: (raw) {
+        raw.execute('PRAGMA journal_mode = WAL');
+        raw.execute('PRAGMA busy_timeout = 5000');
+      },
+    );
+  }
 
   static LazyDatabase _openConnection() {
     return LazyDatabase(() async {
       final databaseFile = File(await appPath.databasePath);
-      return NativeDatabase.createInBackground(databaseFile);
+      return _openFile(databaseFile);
     });
+  }
+
+  /// Runs [read] on a short-lived read-only connection in a worker isolate
+  /// when backed by a file, keeping large row mappings off the UI isolate.
+  Future<T> readApart<T>(Future<T> Function(Database db) read) async {
+    final filePath = _filePath;
+    if (filePath == null) {
+      return read(this);
+    }
+    final path = await (_resolvedPath ??= _resolvePath(filePath));
+    if (path == null) {
+      return read(this);
+    }
+    return Isolate.run(() => _readFile(path, read));
+  }
+
+  Future<String?> _resolvePath(Future<String> Function() filePath) async {
+    await doWhenOpened((_) {});
+    return filePath();
+  }
+
+  /// Watches [tables] and reads again through [readApart] after each change,
+  /// one read at a time. A read that a change overtook is dropped for the next,
+  /// as its own connection may have read before the change landed.
+  Stream<T> watchApart<T>(
+    Iterable<ResultSetImplementation<dynamic, dynamic>> tables,
+    Future<T> Function(Database db) read,
+  ) {
+    late final StreamController<T> controller;
+    StreamSubscription<Set<TableUpdate>>? updates;
+    var running = false;
+    var pending = false;
+    var canceled = false;
+
+    Future<void> fetch() async {
+      if (running) {
+        pending = true;
+        return;
+      }
+      running = true;
+      try {
+        do {
+          pending = false;
+          try {
+            final value = await readApart(read);
+            if (!pending && !canceled && !controller.isClosed) {
+              controller.add(value);
+            }
+          } catch (error, stackTrace) {
+            if (!pending && !canceled && !controller.isClosed) {
+              controller.addError(error, stackTrace);
+            }
+          }
+        } while (pending && !canceled && !controller.isClosed);
+      } finally {
+        running = false;
+      }
+    }
+
+    controller = StreamController<T>(
+      onListen: () {
+        updates = tableUpdates(
+          TableUpdateQuery.onAllTables(tables),
+        ).listen((_) => unawaited(fetch()));
+        unawaited(fetch());
+      },
+      onCancel: () async {
+        canceled = true;
+        await updates?.cancel();
+        updates = null;
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+      },
+    );
+    return controller.stream;
   }
 
   @override
@@ -147,6 +245,9 @@ class Database extends _$Database {
           await _addColumnIfMissing(m, mitmModules, mitmModules.accepted);
           await _recordMitmConsent();
         }
+        if (from < 27) {
+          await _addColumnIfMissing(m, profiles, profiles.trustInbounds);
+        }
       }),
       beforeOpen: (_) => customStatement('PRAGMA foreign_keys = ON'),
     );
@@ -208,36 +309,16 @@ class Database extends _$Database {
     );
   }
 
+  /// Read as if each module asks, so an enabled one stays agreed to and the
+  /// next save records what its file asks.
   Future<void> _recordMitmConsent() async {
-    final rows = await select(mitmModules).get();
-    if (rows.isEmpty) {
-      return;
-    }
-    final directory = await appPath.mitmModulesDirPath;
-    for (final row in rows) {
-      final fileAsks = await _fileAsksConsent(directory, row);
-      bool? accepted = row.enabled ? null : false;
-      if (row.enabled && (row.scripts > 0 || fileAsks == true)) {
-        accepted = true;
-      }
+    for (final row in await select(mitmModules).get()) {
       await (update(mitmModules)..where((t) => t.id.equals(row.id))).write(
         MitmModulesCompanion(
-          asksConsent: Value(fileAsks ?? true),
-          accepted: Value(accepted),
+          asksConsent: const Value(true),
+          accepted: Value(row.enabled),
         ),
       );
-    }
-  }
-
-  Future<bool?> _fileAsksConsent(String directory, RawMitmModule row) async {
-    try {
-      final file = File(join(directory, row.toMitmModule().fileName));
-      return parseMitmModule(
-        await file.readAsString(),
-        values: row.arguments,
-      ).asksConsent;
-    } catch (_) {
-      return null;
     }
   }
 
@@ -500,56 +581,88 @@ class Database extends _$Database {
     }
   }
 
+  Future<DatabaseSnapshot> readSnapshot({required bool includeIconSets}) async {
+    var complete = true;
+    Future<List<T>> read<T extends Object>(Selectable<T> query) async {
+      if (query is! _NonNullSelectable<T>) return query.get();
+      final rows = await query._source.get();
+      final items = rows.nonNulls.toList();
+      if (rows.length != items.length) {
+        complete = false;
+      }
+      return items;
+    }
+
+    return DatabaseSnapshot(
+      profiles: await read(profilesDao.query()),
+      scripts: await read(scriptsDao.query()),
+      rules:
+          await (select(rules)..orderBy([
+                (t) =>
+                    OrderingTerm(expression: t.order, nulls: NullsOrder.last),
+              ]))
+              .map((item) => item.toRule())
+              .get(),
+      disabledRules: await select(
+        disabledRules,
+      ).map((item) => item.toDisabledRule()).get(),
+      proxyGroups:
+          await (select(proxyGroups)..orderBy([
+                (t) =>
+                    OrderingTerm(expression: t.order, nulls: NullsOrder.last),
+              ]))
+              .map((item) => item.toProxyGroup())
+              .get(),
+      clashProviders: await read(clashProvidersDao.query()),
+      customProxies: await read(customProxiesDao.query()),
+      proxyDialers: await read(
+        proxyDialers.readable((row) => row.toProxyDialer()),
+      ),
+      mitmModules: await read(mitmModulesDao.query()),
+      iconSets: includeIconSets ? await read(iconSetsDao.query()) : null,
+      complete: complete,
+    );
+  }
+
   Future<void> restore(
-    List<Profile> profiles,
-    List<Script> scripts,
-    List<Rule> rules,
-    List<DisabledRule> disabledRules,
-    List<ProxyGroup> proxyGroups, {
-    List<ClashProvider> clashProviders = const [],
-    List<CustomProxy> customProxies = const [],
-    List<ProxyDialer> proxyDialers = const [],
-    List<MitmModule> mitmModules = const [],
+    DatabaseSnapshot snapshot, {
     bool isOverride = false,
   }) async {
-    if (profiles.isEmpty &&
-        scripts.isEmpty &&
-        rules.isEmpty &&
-        disabledRules.isEmpty &&
-        proxyGroups.isEmpty &&
-        clashProviders.isEmpty &&
-        customProxies.isEmpty &&
-        proxyDialers.isEmpty &&
-        mitmModules.isEmpty) {
-      return;
-    }
     await transaction(() async {
       // Backups taken while foreign keys were off may carry orphaned rows.
       await customStatement('PRAGMA defer_foreign_keys = ON');
       await batch((b) {
-        if (isOverride) {
-          profilesDao.setAllWithBatch(b, profiles);
-          scriptsDao.setAllWithBatch(b, scripts);
-          rulesDao.setAllWithBatch(b, rules, disabledRules);
-          proxyGroupsDao.setAllWithBatch(b, proxyGroups);
-          customProxiesDao.setAllWithBatch(b, customProxies);
-          clashProvidersDao.setAllWithBatch(b, clashProviders);
+        final replace = isOverride && snapshot.complete;
+        if (snapshot.iconSets case final sets?) {
+          if (replace) b.deleteAll(iconSets);
+          b.insertAllOnConflictUpdate(
+            iconSets,
+            sets.map((item) => item.toCompanion()),
+          );
+        }
+        if (replace) {
+          profilesDao.setAllWithBatch(b, snapshot.profiles);
+          scriptsDao.setAllWithBatch(b, snapshot.scripts);
+          rulesDao.setAllWithBatch(b, snapshot.rules, snapshot.disabledRules);
+          proxyGroupsDao.setAllWithBatch(b, snapshot.proxyGroups);
+          customProxiesDao.setAllWithBatch(b, snapshot.customProxies);
+          clashProvidersDao.setAllWithBatch(b, snapshot.clashProviders);
           // Rewriting profiles or custom proxies cascades into these.
-          proxyDialersDao.setAllWithBatch(b, proxyDialers);
-          mitmModulesDao.setAllWithBatch(b, mitmModules);
+          proxyDialersDao.setAllWithBatch(b, snapshot.proxyDialers);
+          mitmModulesDao.setAllWithBatch(b, snapshot.mitmModules);
           return;
         }
         profilesDao.putAllWithBatch(
           b,
-          profiles.map((item) => item.toCompanion()),
+          snapshot.profiles.map((item) => item.toCompanion()),
         );
-        scriptsDao.putAllWithBatch(b, scripts);
-        rulesDao.putAllWithBatch(b, rules, disabledRules);
-        proxyGroupsDao.putAllWithBatch(b, proxyGroups);
-        customProxiesDao.putAllWithBatch(b, customProxies);
-        clashProvidersDao.putAllWithBatch(b, clashProviders);
-        proxyDialersDao.putAllWithBatch(b, proxyDialers);
-        mitmModulesDao.putAllWithBatch(b, mitmModules);
+        scriptsDao.putAllWithBatch(b, snapshot.scripts);
+        rulesDao.putAllWithBatch(b, snapshot.rules, snapshot.disabledRules);
+        proxyGroupsDao.putAllWithBatch(b, snapshot.proxyGroups);
+        customProxiesDao.putAllWithBatch(b, snapshot.customProxies);
+        clashProvidersDao.putAllWithBatch(b, snapshot.clashProviders);
+        proxyDialersDao.putAllWithBatch(b, snapshot.proxyDialers);
+        mitmModulesDao.putAllWithBatch(b, snapshot.mitmModules);
       });
       await _purgeOrphans();
     });
@@ -606,110 +719,23 @@ const _v17GroupFlags = [
   ('hidden', 'hidden'),
 ];
 
-// SQLite builds before 3.32 cap a statement at 999 bound parameters.
-const _maxBoundValues = 900;
-
-extension TableInfoExt<Tbl extends Table, Row> on TableInfo<Tbl, Row> {
-  void setAll(
-    Batch batch,
-    Iterable<Insertable<Row>> items, {
-    required Expression<bool> Function(Tbl tbl) deleteFilter,
-    bool preDelete = false,
-  }) async {
-    if (preDelete) {
-      batch.deleteWhere(this, deleteFilter);
-    }
-    batch.insertAllOnConflictUpdate(this, items);
-    if (!preDelete) {
-      batch.deleteWhere(this, deleteFilter);
-    }
-  }
-
-  void deleteInChunks<V extends Object>(
-    Batch batch,
-    Iterable<V> values,
-    Expression<bool> Function(Tbl tbl, List<V> chunk) filter,
-  ) {
-    for (final chunk in values.chunks(_maxBoundValues)) {
-      batch.deleteWhere(this, (tbl) => filter(tbl, chunk));
-    }
-  }
-
-  Selectable<int?> get count {
-    final countExp = countAll();
-    final query = select().addColumns([countExp]);
-    return query.map((row) => row.read(countExp));
-  }
-
-  /// [select] that skips a row this version cannot read instead of failing the
-  /// whole query; the row itself stays in the table.
-  Selectable<R> readable<R extends Object>(
-    R Function(Row row) read, {
-    Expression<bool> Function(Tbl tbl)? where,
-    List<OrderingTerm Function(Tbl tbl)> orderBy = const [],
-  }) {
-    final query = selectOnly()..addColumns($columns);
-    if (where != null) {
-      query.where(where(asDslTable));
-    }
-    query.orderBy([for (final term in orderBy) term(asDslTable)]);
-    return _NonNullSelectable(
-      query.map((row) => _readRow(row.rawData.data, read)),
-    );
-  }
-
-  R? _readRow<R extends Object>(
-    Map<String, Object?> data,
-    R Function(Row row) read,
-  ) {
-    try {
-      return read(map(data, tablePrefix: aliasedName) as Row);
-    } catch (error) {
-      commonPrint.log(
-        'Skipped unreadable $actualTableName row: ${compactError(error)}',
-        logLevel: LogLevel.warning,
-      );
-      return null;
-    }
-  }
-
-  Future<int> remove(Expression<bool> Function(Tbl tbl) filter) async {
-    return (delete()..where(filter)).go();
-  }
-
-  Future<int> put(Insertable<Row> item) async {
-    return insertOnConflictUpdate(item);
-  }
-}
-
-class _NonNullSelectable<T extends Object> extends Selectable<T> {
-  _NonNullSelectable(this._source);
-
-  final Selectable<T?> _source;
-
-  @override
-  Future<List<T>> get() async => (await _source.get()).nonNulls.toList();
-
-  @override
-  Stream<List<T>> watch() =>
-      _source.watch().map((rows) => rows.nonNulls.toList());
-}
-
-extension SimpleSelectStatementExt<T extends HasResultSet, D>
-    on SimpleSelectStatement<T, D> {
-  Selectable<int> get count {
-    final countExp = countAll();
-    final query = addColumns([countExp]);
-    return query.map((row) => row.read(countExp)!);
-  }
-}
-
-extension JoinedSelectStatementExt<T extends HasResultSet, D>
-    on JoinedSelectStatement<T, D> {
-  Selectable<int> get count {
-    final countExp = countAll();
-    addColumns([countExp]);
-    return map((row) => row.read(countExp)!);
+Future<T> _readFile<T>(
+  String path,
+  Future<T> Function(Database db) read,
+) async {
+  final db = Database(
+    NativeDatabase(
+      File(path),
+      setup: (raw) {
+        raw.execute('PRAGMA busy_timeout = 5000');
+        raw.execute('PRAGMA query_only = ON');
+      },
+    ),
+  );
+  try {
+    return await read(db);
+  } finally {
+    await db.close();
   }
 }
 

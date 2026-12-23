@@ -18,24 +18,6 @@ void main() {
     });
   });
 
-  group('uuidV4', () {
-    test('produces valid UUID v4 format', () {
-      final uuid = uuidV4;
-      expect(
-        RegExp(
-          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-        ).hasMatch(uuid),
-        isTrue,
-      );
-    });
-
-    test('produces unique values', () {
-      final uuid1 = uuidV4;
-      final uuid2 = uuidV4;
-      expect(uuid1, isNot(equals(uuid2)));
-    });
-  });
-
   group('getTimeText', () {
     test('returns 00:00:00 for null', () {
       expect(getTimeText(null), '00:00:00');
@@ -104,34 +86,6 @@ void main() {
 
     test('steps past numbers already taken', () {
       expect(unique('foo', {'foo', 'foo(1)', 'foo(2)'}), 'foo(3)');
-    });
-  });
-
-  group('compareVersions', () {
-    test('equal versions', () {
-      expect(compareVersions('1.0.0', '1.0.0'), 0);
-    });
-
-    test('major version difference', () {
-      expect(compareVersions('2.0.0', '1.0.0'), greaterThan(0));
-      expect(compareVersions('1.0.0', '2.0.0'), lessThan(0));
-    });
-
-    test('minor version difference', () {
-      expect(compareVersions('1.2.0', '1.1.0'), greaterThan(0));
-    });
-
-    test('patch version difference', () {
-      expect(compareVersions('1.0.2', '1.0.1'), greaterThan(0));
-    });
-
-    test('handles build number', () {
-      expect(compareVersions('1.0.0+1', '1.0.0+2'), lessThan(0));
-      expect(compareVersions('1.0.0+2', '1.0.0+1'), greaterThan(0));
-    });
-
-    test('handles missing minor/patch', () {
-      expect(compareVersions('1', '1.0.0'), 0);
     });
   });
 
@@ -379,6 +333,44 @@ void main() {
           'attachment; filename*=broken; filename="fallback.yaml"',
         ),
         'fallback.yaml',
+      );
+    });
+
+    test('treats a filename* with an invalid percent escape as unnamed', () {
+      expect(
+        getFileNameForDisposition("attachment; filename*=UTF-8''100%.yaml"),
+        isNull,
+      );
+    });
+
+    test('treats a filename* escape that is not UTF-8 as unnamed', () {
+      expect(
+        getFileNameForDisposition("attachment; filename*=UTF-8''a%FF.yaml"),
+        isNull,
+      );
+      expect(
+        getFileNameForDisposition(
+          "attachment; filename*=UTF-8''a%FF.yaml; filename=\"fallback.yaml\"",
+        ),
+        'fallback.yaml',
+      );
+    });
+
+    test('falls back to filename when filename* has an invalid escape', () {
+      expect(
+        getFileNameForDisposition(
+          "attachment; filename*=UTF-8''100%.yaml; filename=\"fallback.yaml\"",
+        ),
+        'fallback.yaml',
+      );
+    });
+
+    test('treats an unquoted filename with a space as unnamed', () {
+      expect(
+        getFileNameForDisposition(
+          'attachment; filename=Clash subscription.yaml',
+        ),
+        isNull,
       );
     });
 

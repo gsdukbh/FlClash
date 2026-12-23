@@ -71,6 +71,7 @@ void main() {
             child: RuleItem(
               isSelected: false,
               rule: Rule(content: 'example.com', ruleTarget: target),
+              meshOutbounds: const [],
               onSelected: () {},
               onEdit: (_) {},
             ),
@@ -99,6 +100,7 @@ void main() {
                   ruleAction: RuleAction.MATCH,
                   ruleTarget: 'DIRECT',
                 ),
+                meshOutbounds: const [],
                 onSelected: () {},
                 onEdit: (_) {},
               ),
@@ -133,6 +135,7 @@ void main() {
                   content: 'example',
                   ruleTarget: 'Singapore-Auto-Select',
                 ),
+                meshOutbounds: const [],
                 onSelected: () {},
                 onEdit: (_) {},
               ),
@@ -143,7 +146,7 @@ void main() {
     );
 
     final action = tester.renderObject<RenderParagraph>(
-      find.text(RuleAction.DOMAIN_KEYWORD.name),
+      find.text(RuleAction.DOMAIN_KEYWORD.value),
     );
     expect(action.didExceedMaxLines, isFalse);
     expect(action.size.height, action.getMinIntrinsicHeight(double.infinity));

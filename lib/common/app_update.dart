@@ -3,8 +3,14 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
-import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/common/file.dart';
+import 'package:fl_clash/common/macos_update.dart';
+import 'package:fl_clash/common/path.dart';
+import 'package:fl_clash/common/print.dart';
 import 'package:fl_clash/common/release_asset.dart';
+import 'package:fl_clash/common/release_version.dart';
+import 'package:fl_clash/common/system.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -12,7 +18,32 @@ import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-sealed class UpdateDownload {
+sealed class UpdateState {
+  const UpdateState();
+}
+
+final class UpdateIdle extends UpdateState {
+  const UpdateIdle();
+}
+
+final class UpdateChecking extends UpdateState {
+  const UpdateChecking({required this.user});
+
+  final bool user;
+}
+
+final class UpdatePrompted extends UpdateState {
+  const UpdatePrompted();
+}
+
+enum UpdateCheckOutcome {
+  settled,
+
+  /// The person asked while an update was downloading or downloaded.
+  downloading,
+}
+
+sealed class UpdateDownload extends UpdateState {
   const UpdateDownload(this.tag);
 
   final String tag;
@@ -36,17 +67,64 @@ final class UpdateReady extends UpdateDownload {
 @visibleForTesting
 SelfUpdateAsset? Function() resolveSelfUpdateAsset = () => selfUpdateAssetFor(
   Abi.current(),
-  windowsInstalled: system.isWindows && isInstalledWindowsBuild,
+  replaceable: system.isWindows
+      ? isInstalledWindowsBuild
+      : macosAppUpdate?.canReplace ?? false,
 );
+
+final MacosAppUpdate? macosAppUpdate = switch (system.isMacOS
+    ? appBundleOf(Platform.resolvedExecutable)
+    : null) {
+  final bundle? => MacosAppUpdate(bundle),
+  null => null,
+};
+
+Future<String> get macosInstallFailurePath async {
+  return join(await appPath.updateDirPath, 'install-failed');
+}
 
 SelfUpdateAsset? get selfUpdateAsset => resolveSelfUpdateAsset();
 
 @visibleForTesting
 Future<bool> Function(Uri uri) launchReleasePage = launchUrl;
 
-Future<bool> openReleasePage() {
+@visibleForTesting
+App? Function() resolveApkInstaller = () => app;
+
+App? get apkInstaller => resolveApkInstaller();
+
+const _builtReleaseTag = String.fromEnvironment('RELEASE_TAG');
+
+/// A prerelease build carries only `X.Y.Z` as its version name, so the tag
+/// tool/package.dart writes into env.json is what tells it apart.
+ReleaseVersion installedReleaseVersion(
+  String packageVersion, {
+  String builtTag = _builtReleaseTag,
+}) {
+  return ReleaseVersion.tryParse(builtTag) ??
+      ReleaseVersion.tryParse(packageVersion) ??
+      const ReleaseVersion(0, 0, 0);
+}
+
+/// About names a prerelease by its tag, which its version name leaves out.
+String installedVersionLabel(
+  String packageVersion, {
+  String builtTag = _builtReleaseTag,
+}) => ReleaseVersion.tryParse(builtTag)?.toString() ?? 'v$packageVersion';
+
+/// The installed version as the update card sets it beside a tag without its
+/// leading `v`.
+String installedVersionName(
+  String packageVersion, {
+  String builtTag = _builtReleaseTag,
+}) => installedVersionLabel(
+  packageVersion,
+  builtTag: builtTag,
+).replaceFirst(RegExp('^v'), '');
+
+Future<bool> openReleasePage(String tag) {
   return launchReleasePage(
-    Uri.https('github.com', '/$repository/releases/latest'),
+    Uri.https('github.com', '/$repository/releases/tag/$tag'),
   );
 }
 

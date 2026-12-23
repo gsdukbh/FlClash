@@ -58,8 +58,10 @@ class FindController extends ChangeNotifier {
   }
 
   void _onFindInputChanged() {
+    final query = findInputController.text;
+    if (query == _lastQuery) return;
     _emptyMatchReplacedAt = null;
-    find(findInputController.text);
+    find(query);
   }
 
   @override
@@ -264,16 +266,36 @@ class FindController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Opens the panel, or focuses its field again when it is already open.
-  void show({bool replace = false}) {
+  /// Opens the panel, or refocuses its field, searching for [query] if given.
+  void show({bool replace = false, String? query}) {
+    if (query != null) {
+      if (_isRegex) query = RegExp.escape(query);
+      if (query != _lastQuery) {
+        _emptyMatchReplacedAt = null;
+        if (_isActive) {
+          find(query, scrollToMatch: false);
+        } else {
+          _lastQuery = query;
+        }
+      }
+      findInputController.text = query;
+    }
+    if (query != null || !_isActive) {
+      findInputController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: findInputController.text.length,
+      );
+    }
     if (_isActive) findInputFocusNode.requestFocus();
     isActive = true;
     isReplaceMode = replace;
   }
 
+  /// Closes the panel and gives the keyboard back to the text.
   void hide() {
     isReplaceMode = false;
     isActive = false;
+    _codeController.focusNode?.requestFocus();
   }
 
   void toggleReplaceMode() {
@@ -392,7 +414,10 @@ class FindController extends ChangeNotifier {
   /// Replaces all matches with the text in [replaceInputController]. A long
   /// text is rewritten off the UI isolate, and left alone if it changes
   /// meanwhile.
-  Future<void> replaceAll() async {
+  Future<void> replaceAll() => _codeController.trackEdit(_replaceAll());
+
+  Future<void> _replaceAll() async {
+    if (_codeController.readOnly) return;
     _codeController.commitComposition();
     if (_matches.isEmpty) return;
     final pattern = _pattern(_lastQuery);
@@ -416,8 +441,8 @@ class FindController extends ChangeNotifier {
       replacement,
     );
     final document = await CodeForgeDocument.fromUtf8(replaced);
-    if (!_disposed && version == _codeController.contentVersion) {
-      _codeController.replaceDocument(document);
+    if (!_disposed &&
+        _codeController.replaceDocument(document, expectedVersion: version)) {
       _reperformSearch();
     }
     document.dispose();

@@ -21,11 +21,13 @@ const _disposableTypes = {
 const _allowed = {
   // `CoreEventManager` is a private-constructor singleton that fans core events
   // out for the whole run; closing its controller would end event delivery.
-  'lib/core/event.dart#_controller',
   // `App` is the process-wide Android plugin; the notifier relays keyboard
   // state from the platform channel for the whole run.
   'lib/plugins/app.dart#floatingKeyboard',
   'lib/plugins/app.dart#_networkChanges',
+  // `Window` is the process-wide desktop window singleton; the notifier tracks
+  // whether it is shown for the whole run.
+  'lib/common/window.dart#_shown',
 };
 
 final _declaration = RegExp(

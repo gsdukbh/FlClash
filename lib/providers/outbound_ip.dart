@@ -1,4 +1,4 @@
-import 'package:fl_clash/common/service_probe.dart';
+import 'package:fl_clash/core/service_probe.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -24,18 +24,30 @@ class OutboundIpProbe extends _$OutboundIpProbe
     final proxyName = target == routedOutbound && !route.proxied
         ? directOutbound
         : target;
+    final kept = state.entryOf(target).kept;
     final result = await lookupOutboundIp(
       ref.read(coreHandlerProvider),
       proxyName,
+      reuse: kept?.route,
     );
+    if (result.reused && kept != null) {
+      return {
+        target: ProbeAnswer(
+          value: kept.value,
+          route: kept.route,
+          coreEpoch: result.coreEpoch,
+          routeVersion: result.routeVersion,
+        ),
+      };
+    }
     final value = parseOutboundIp(result);
     final exit = result.chains.firstOrNull;
     return {
       target: ProbeAnswer(
         value: value,
+        route: result.route,
         coreEpoch: result.coreEpoch,
         routeVersion: result.routeVersion,
-        hits: result.hits,
         timedOut: result.error == probeErrorTimeout,
       ),
       // A node leaves through the same address whatever it is asked for.
@@ -44,7 +56,6 @@ class OutboundIpProbe extends _$OutboundIpProbe
           value: value,
           coreEpoch: result.coreEpoch,
           routeVersion: result.routeVersion,
-          hits: result.nodeHits,
         ),
     };
   }

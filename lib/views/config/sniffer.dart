@@ -25,7 +25,6 @@ extension on SnifferOverrideKey {
   };
 
   ConfigLabel? get description => switch (this) {
-    SnifferOverrideKey.forceDnsMapping => (l) => l.forceDnsMappingDesc,
     SnifferOverrideKey.forceDomain => (l) => l.forceDomainDesc,
     _ => null,
   };
@@ -245,11 +244,7 @@ class _SniffView extends ConsumerWidget {
     final ports = ref.watch(_sniffSelector((sniff) => sniff.ports));
     return BaseScaffold(
       title: overrideKey.label(appLocalizations),
-      body: ListView(
-        padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
-          top: context.sectionsTopPadding,
-          bottom: 16 + context.bottomInset,
-        ),
+      body: SectionsView(
         children: [
           generateSection(
             items: [

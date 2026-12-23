@@ -1,15 +1,21 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/common/app_ports.dart';
+import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/common/tray.dart';
+import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/manager/locale_manager.dart';
 import 'package:fl_clash/manager/tray_manager.dart';
+import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
-import 'package:rust_api/tray.dart';
+import 'package:native/tray.dart';
 
 import '../helpers/fake_desktop_window.dart';
 import '../helpers/fake_tray_host.dart';
@@ -31,6 +37,18 @@ class _FailingSystemAction extends SystemAction {
   @override
   Future<void> updateTray() async {
     throw StateError('tray boom');
+  }
+}
+
+class _ShowingSystemAction extends SystemAction {
+  @override
+  Future<void> updateTray() {
+    return Tray.instance.show(
+      const TraySpec(
+        icon: TrayIcon.asset('assets/images/tray/unix/status_1.png'),
+        toolTip: 'FlClash',
+      ),
+    );
   }
 }
 
@@ -168,6 +186,52 @@ void main() {
     expect(_RecordingSystemAction.updateTrayCount, 0);
   });
 
+  group('a tray that lists groups', () {
+    Group probe(String now) => Group(
+      name: 'Auto',
+      type: GroupType.URLTest,
+      hidden: false,
+      now: now,
+      all: const [
+        Proxy(name: 'A', type: 'Direct'),
+        Proxy(name: 'B', type: 'Direct'),
+      ],
+    );
+
+    Future<void> pumpListing(WidgetTester tester) async {
+      trayPort = AppTray.forPlatform(isMacOS: true, isWindows: false);
+      addTearDown(() => trayPort = null);
+      await pumpTrayManager(tester);
+      container.read(groupsProvider.notifier).value = [probe('A')];
+      await tester.pumpAndSettle();
+      _RecordingSystemAction.updateTrayCount = 0;
+    }
+
+    testWidgets('pushes the tray when the core picks another proxy', (
+      tester,
+    ) async {
+      await pumpListing(tester);
+
+      container.read(groupsProvider.notifier).value = [probe('B')];
+      await tester.pumpAndSettle();
+
+      expect(_RecordingSystemAction.updateTrayCount, 1);
+      expect(container.read(trayStateProvider).selectedNames, {'Auto': 'B'});
+    });
+
+    testWidgets('pushes the tray when a delay arrives', (tester) async {
+      await pumpListing(tester);
+
+      container
+          .read(delayDataSourceProvider.notifier)
+          .setDelay(const Delay(name: 'A', url: defaultTestUrl, value: 42));
+      await tester.pump(renderThrottleDuration);
+      await tester.pumpAndSettle();
+
+      expect(_RecordingSystemAction.updateTrayCount, 1);
+    });
+  });
+
   testWidgets('a failed tray update is reported instead of thrown', (
     tester,
   ) async {
@@ -179,6 +243,32 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a tray the platform refuses is logged with its reason', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final wasAttached = globalState.isAttach;
+    globalState.isAttach = true;
+    addTearDown(() => globalState.isAttach = wasAttached);
+    logPort = globalState.addLog;
+    addTearDown(() => logPort = null);
+    trayHost.showFailure = 'called off the main thread';
+    // setUp's queue sits in the real zone, which never runs in a fake-async body.
+    Tray.instance.resetForTesting(trayHost);
+    await pumpTrayManager(tester, systemAction: _ShowingSystemAction.new);
+
+    container
+        .read(patchClashConfigProvider.notifier)
+        .update((state) => state.copyWith(mixedPort: state.mixedPort + 1));
+    await tester.pumpAndSettle();
+    debugDefaultTargetPlatformOverride = null;
+
+    expect(
+      container.read(logsProvider).list.map((log) => log.payload),
+      contains(contains('called off the main thread')),
+    );
   });
 
   testWidgets('a change made during a failing update still reaches the tray', (

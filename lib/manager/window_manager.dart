@@ -9,9 +9,10 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:rust_api/window.dart';
+import 'package:native/window.dart';
 
 const _windowGeometryDelay = Duration(milliseconds: 120);
 
@@ -93,6 +94,16 @@ class _WindowContainerState extends ConsumerState<WindowManager>
   void onWindowClose() async {
     await ref.read(systemActionProvider.notifier).handleClose();
     super.onWindowClose();
+  }
+
+  @override
+  void onWindowScreensUnseen() {
+    ref.read(screensSeenProvider.notifier).value = false;
+  }
+
+  @override
+  void onWindowScreensSeen() {
+    ref.read(screensSeenProvider.notifier).value = true;
   }
 
   /// Another launch, or a Dock reopen, asked for the window.
@@ -200,6 +211,85 @@ class _WindowContainerState extends ConsumerState<WindowManager>
     unawaited(_terminateSubscription?.cancel());
     desktopWindow.removeListener(this);
     super.dispose();
+  }
+}
+
+/// Takes no focus while the window is hidden; see .agents/architecture.md.
+class HiddenWindowFocusGuard extends StatefulWidget {
+  final ValueListenable<bool> shown;
+  final Widget child;
+
+  const HiddenWindowFocusGuard({
+    super.key,
+    required this.shown,
+    required this.child,
+  });
+
+  @override
+  State<HiddenWindowFocusGuard> createState() => _HiddenWindowFocusGuardState();
+}
+
+class _HiddenWindowFocusGuardState extends State<HiddenWindowFocusGuard> {
+  final _node = FocusNode(
+    debugLabel: 'HiddenWindowFocusGuard',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  FocusNode? _held;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.shown.addListener(_onShownChanged);
+  }
+
+  @override
+  void didUpdateWidget(HiddenWindowFocusGuard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.shown != widget.shown) {
+      oldWidget.shown.removeListener(_onShownChanged);
+      widget.shown.addListener(_onShownChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.shown.removeListener(_onShownChanged);
+    _node.dispose();
+    super.dispose();
+  }
+
+  void _onShownChanged() {
+    if (!widget.shown.value) {
+      _held = _node.hasFocus ? FocusManager.instance.primaryFocus : null;
+    } else {
+      // The framework's restore on resume can precede the frame lifting the
+      // exclusion and be refused.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
+    }
+    setState(() {});
+  }
+
+  void _restore() {
+    final held = _held;
+    _held = null;
+    if (!mounted || !widget.shown.value || held == null) {
+      return;
+    }
+    if (held.context != null) {
+      held.requestFocus();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = widget.shown.value;
+    return Focus(
+      focusNode: _node,
+      descendantsAreFocusable: shown,
+      descendantsAreTraversable: shown,
+      child: widget.child,
+    );
   }
 }
 
@@ -405,9 +495,12 @@ class _WindowHeaderState extends ConsumerState<WindowHeader> {
       height: kHeaderHeight,
       backdropOpacity: backdropOpacity,
       onDragStart: desktopWindow.startDragging,
-      // rust_api answers title-bar double clicks on macOS by the system setting.
+      onActionsWidthChanged: desktopWindow.setCaptionButtonsWidth,
+      // `native` answers title-bar double clicks on macOS by the system setting.
       onDoubleTap: system.isMacOS ? null : caption.toggleMaximized,
-      title: system.isMacOS ? const Text(appName) : null,
+      title: system.isMacOS
+          ? Text(appTitle(developerBuild: ref.watch(isDeveloperBuildProvider)))
+          : null,
       actions: system.isMacOS
           ? null
           : WindowHeaderActions(
@@ -428,6 +521,7 @@ class WindowHeaderBar extends StatelessWidget {
     super.key,
     required this.height,
     required this.onDragStart,
+    this.onActionsWidthChanged,
     this.onDoubleTap,
     this.backdropOpacity,
     this.title,
@@ -436,6 +530,7 @@ class WindowHeaderBar extends StatelessWidget {
 
   final double height;
   final VoidCallback onDragStart;
+  final ValueChanged<double>? onActionsWidthChanged;
   final VoidCallback? onDoubleTap;
   final double? backdropOpacity;
   final Widget? title;
@@ -477,36 +572,77 @@ class WindowHeaderBar extends StatelessWidget {
                 top: 0,
                 bottom: 0,
                 right: 0,
-                child: ButtonTheme(
-                  // Caption buttons answer a pointer as the system's do.
-                  data: ButtonThemeData(
-                    icon: ButtonStyle(
-                      tapTargetSize: TapTargetSize.shrinkWrap,
-                      minimumSize: getCaptionButtonSize(height),
-                      maximumSize: getCaptionButtonSize(height),
-                      padding: EdgeInsets.zero,
-                      shape: AppShape.none,
-                      foregroundColor: WidgetStatePropertyAll(
-                        colorScheme.onSurface,
+                child: _WidthListener(
+                  onChanged: onActionsWidthChanged,
+                  child: ButtonTheme(
+                    // Caption buttons answer a pointer as the system's do.
+                    data: ButtonThemeData(
+                      icon: ButtonStyle(
+                        tapTargetSize: TapTargetSize.shrinkWrap,
+                        minimumSize: getCaptionButtonSize(height),
+                        maximumSize: getCaptionButtonSize(height),
+                        padding: EdgeInsets.zero,
+                        shape: AppShape.none,
+                        foregroundColor: WidgetStatePropertyAll(
+                          colorScheme.onSurface,
+                        ),
+                        overlayColor: WidgetStateProperty.fromMap({
+                          WidgetState.pressed:
+                              colorScheme.onSurfaceVariant.opacity10,
+                          WidgetState.hovered: colorScheme.onSurfaceVariant
+                              .withValues(alpha: 0.08),
+                          WidgetState.focused:
+                              colorScheme.onSurfaceVariant.opacity10,
+                        }),
+                        pressLook: PressLook.none,
                       ),
-                      overlayColor: WidgetStateProperty.fromMap({
-                        WidgetState.pressed:
-                            colorScheme.onSurfaceVariant.opacity10,
-                        WidgetState.hovered: colorScheme.onSurfaceVariant
-                            .withValues(alpha: 0.08),
-                        WidgetState.focused:
-                            colorScheme.onSurfaceVariant.opacity10,
-                      }),
-                      pressLook: PressLook.none,
                     ),
+                    child: actions!,
                   ),
-                  child: actions!,
                 ),
               ),
           ],
         ),
       ),
     );
+  }
+}
+
+class _WidthListener extends SingleChildRenderObjectWidget {
+  const _WidthListener({required this.onChanged, required super.child});
+
+  final ValueChanged<double>? onChanged;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) {
+    return _RenderWidthListener(onChanged);
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderWidthListener renderObject,
+  ) {
+    renderObject.onChanged = onChanged;
+  }
+}
+
+class _RenderWidthListener extends RenderProxyBox {
+  _RenderWidthListener(this.onChanged);
+
+  ValueChanged<double>? onChanged;
+  double? _reported;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final width = size.width;
+    final onChanged = this.onChanged;
+    if (onChanged == null || width == _reported) {
+      return;
+    }
+    _reported = width;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onChanged(width));
   }
 }
 

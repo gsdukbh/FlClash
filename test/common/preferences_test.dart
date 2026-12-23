@@ -4,6 +4,7 @@ import 'package:fl_clash/common/boot_record.dart';
 import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/preferences.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,7 +13,6 @@ import '../helpers/preferences.dart';
 const _sharedState = SharedState(
   stopTip: 'stop',
   startTip: 'start',
-  localNetworkTip: 'local',
   currentProfileName: 'profile',
   stopText: 'stopped',
   onlyStatisticsProxy: true,
@@ -28,15 +28,62 @@ void main() {
     store = await SharedPreferences.getInstance();
   });
 
-  group('applied config md5', () {
-    test('round-trips a written md5 and forgets a cleared one', () async {
-      expect(await preferences.getAppliedConfigMd5(), isNull);
+  group('shared state', () {
+    test(
+      'a save keeps the setup an app from before saved applies left',
+      () async {
+        const old = {
+          'selection': {'G': 'a'},
+          'tailscaleInbound': {
+            'tcp': [22],
+          },
+        };
+        await store.setString(
+          sharedStateKey,
+          json.encode({'setupParams': old}),
+        );
 
-      await preferences.saveAppliedConfigMd5('abc');
-      expect(await preferences.getAppliedConfigMd5(), 'abc');
+        await preferences.saveShareState(_sharedState);
 
-      await preferences.saveAppliedConfigMd5(null);
-      expect(store.containsKey(appliedConfigMd5Key), isFalse);
+        final saved = json.decode(store.getString(sharedStateKey)!) as Map;
+        expect(saved['setupParams'], old);
+        expect(saved['currentProfileName'], 'profile');
+      },
+    );
+
+    test('an unreadable shared state is replaced and logged', () async {
+      await store.setString(
+        sharedStateKey,
+        '{"setupParams": {"secret": "hunter2"}, ',
+      );
+      final logged = <String>[];
+      final print = debugPrint;
+      debugPrint = (message, {wrapWidth}) => logged.add(message ?? '');
+      addTearDown(() => debugPrint = print);
+
+      await preferences.saveShareState(_sharedState);
+
+      expect(logged.join('\n'), contains('shared state: invalid JSON'));
+      expect(logged.join('\n'), contains('FormatException'));
+      expect(logged.join('\n'), contains('hunter2'));
+      expect(
+        SharedState.fromJson(
+          json.decode(store.getString(sharedStateKey)!) as Map<String, Object?>,
+        ),
+        _sharedState,
+      );
+    });
+  });
+
+  group('host credential', () {
+    test('is made once, kept, and stays out of the config', () async {
+      final made = await preferences.getHostCredential();
+      final [user, password] = made.split(':');
+      expect(user, hasLength(16));
+      expect(password, hasLength(32));
+      expect(await preferences.getHostCredential(), made);
+
+      expect(store.getKeys(), {hostCredentialKey});
     });
   });
 
@@ -53,11 +100,11 @@ void main() {
   });
 
   group('config', () {
-    test('getConfig returns null when nothing is stored', () async {
-      expect(await preferences.getConfig(), isNull);
+    test('getConfigMap returns null when nothing is stored', () async {
+      expect(await preferences.getConfigMap(), isNull);
     });
 
-    test('saveConfig then getConfig round-trips the model', () async {
+    test('saveConfig then getConfigMap round-trips the model', () async {
       const config = Config(
         themeProps: defaultThemeProps,
         currentProfileId: 42,
@@ -65,10 +112,11 @@ void main() {
       );
 
       expect(await preferences.saveConfig(config), isTrue);
-      final restored = await preferences.getConfig();
+      final stored = await preferences.getConfigMap();
 
-      expect(restored, isNotNull);
-      expect(restored!.currentProfileId, 42);
+      expect(stored, isNotNull);
+      final restored = Config.fromJson(stored!);
+      expect(restored.currentProfileId, 42);
       expect(restored.excludeSSIDs, ['home']);
     });
 
@@ -131,7 +179,7 @@ void main() {
     await preferences.clearPreferences();
 
     expect(await preferences.getVersion(), 0);
-    expect(await preferences.getConfig(), isNull);
+    expect(await preferences.getConfigMap(), isNull);
   });
 
   test('isInit resolves true once shared preferences are available', () async {

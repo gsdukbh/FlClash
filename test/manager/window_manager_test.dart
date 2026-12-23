@@ -13,7 +13,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/prism_ui.dart';
-import 'package:rust_api/window.dart'
+import 'package:native/window.dart'
     show WindowEvent, WindowListener, desktopWindow;
 
 import '../helpers/fake_desktop_window.dart';
@@ -203,6 +203,19 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     expect(signals.hasListener, isFalse);
+  });
+
+  testWidgets('the screens going dark and lighting up are recorded', (
+    tester,
+  ) async {
+    await pumpWindowManager(tester);
+    expect(container.read(screensSeenProvider), isTrue);
+
+    fakeWindow.emit(WindowEvent.screensUnseen);
+    expect(container.read(screensSeenProvider), isFalse);
+
+    fakeWindow.emit(WindowEvent.screensSeen);
+    expect(container.read(screensSeenProvider), isTrue);
   });
 
   testWidgets('moving the window records its new position', (tester) async {
@@ -413,6 +426,92 @@ void main() {
     );
   });
 
+  group('HiddenWindowFocusGuard', () {
+    late ValueNotifier<bool> shown;
+    late FocusNode node;
+
+    setUp(() {
+      shown = ValueNotifier(false);
+      node = FocusNode();
+    });
+
+    tearDown(() {
+      node.dispose();
+      shown.dispose();
+    });
+
+    Future<void> pumpGuard(WidgetTester tester) {
+      return tester.pumpWidget(
+        HiddenWindowFocusGuard(
+          shown: shown,
+          child: Focus(focusNode: node, child: const SizedBox()),
+        ),
+      );
+    }
+
+    testWidgets('a hidden window takes no focus', (tester) async {
+      await pumpGuard(tester);
+
+      node.requestFocus();
+      await tester.pump();
+
+      expect(node.hasFocus, isFalse);
+    });
+
+    testWidgets('hiding the window gives up the focus it held', (tester) async {
+      shown.value = true;
+      await pumpGuard(tester);
+      node.requestFocus();
+      await tester.pump();
+      expect(node.hasFocus, isTrue);
+
+      shown.value = false;
+      await tester.pump();
+
+      expect(node.hasFocus, isFalse);
+    });
+
+    testWidgets('showing the window again gives back the focus it held', (
+      tester,
+    ) async {
+      final other = FocusNode();
+      addTearDown(other.dispose);
+      shown.value = true;
+      await tester.pumpWidget(
+        HiddenWindowFocusGuard(
+          shown: shown,
+          child: Column(
+            children: [
+              Focus(focusNode: other, child: const SizedBox()),
+              Focus(focusNode: node, child: const SizedBox()),
+            ],
+          ),
+        ),
+      );
+      node.requestFocus();
+      await tester.pump();
+
+      shown.value = false;
+      await tester.pump();
+      expect(node.hasFocus, isFalse);
+      shown.value = true;
+      await tester.pump();
+
+      expect(node.hasFocus, isTrue);
+    });
+
+    testWidgets('a shown window takes focus again', (tester) async {
+      await pumpGuard(tester);
+      shown.value = true;
+      await tester.pump();
+
+      node.requestFocus();
+      await tester.pump();
+
+      expect(node.hasFocus, isTrue);
+    });
+  });
+
   group('WindowHeaderContainer', () {
     testWidgets('wraps its child', (tester) async {
       await tester.pumpWidget(
@@ -429,6 +528,31 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('body'), findsOneWidget);
     });
+  });
+
+  group('WindowHeader', () {
+    testWidgets('reports the width of its caption buttons to the window', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TestApp(
+            includeNavigatorKey: false,
+            child: Stack(children: [WindowHeader()]),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final width = tester.getSize(find.byType(WindowHeaderActions)).width;
+      expect(
+        fakeWindow.calls
+            .where((call) => call.method == 'setCaptionButtonsWidth')
+            .map((call) => call.arguments['width']),
+        [width],
+      );
+    }, skip: Platform.isMacOS);
   });
 
   group('WindowHeaderActions', () {

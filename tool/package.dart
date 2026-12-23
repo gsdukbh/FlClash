@@ -14,6 +14,7 @@ import 'src/package/manifest.dart';
 import 'src/package/release_contract.dart';
 import 'src/package/steps.dart';
 import 'src/package/tools.dart';
+import 'src/package/tsnet_pin.dart';
 import 'src/package/version.dart';
 import 'src/package/windows.dart';
 
@@ -43,7 +44,8 @@ ArgParser createPackageArgParser() {
       allowed: ['arm64', 'armv7', 'amd64', 'universal'],
       help:
           'Android ABIs (default: arm64, armv7 and amd64). On the desktop, '
-          'the host architecture; another one only with --dry-run.',
+          'the host architecture; macOS also builds the other one, Linux and '
+          'Windows only plan it with --dry-run.',
     )
     ..addOption(
       'tag',
@@ -97,6 +99,7 @@ ReleaseArch hostArch() {
 
 ReleaseArch desktopArch(
   List<ReleaseArch> requested, {
+  required ReleaseOs os,
   required ReleaseArch? host,
   required bool dryRun,
 }) {
@@ -109,7 +112,7 @@ ReleaseArch desktopArch(
     );
   }
   final arch = requested.firstOrNull ?? host ?? ReleaseArch.amd64;
-  if (arch != host && !dryRun) {
+  if (arch != host && os != ReleaseOs.macos && !dryRun) {
     throw PackageError(
       'this host builds ${host?.name}; ${arch.name} only plans with --dry-run',
     );
@@ -152,17 +155,23 @@ List<String> flutterBuildArguments(
   ];
 }
 
+/// The app compares a prerelease by its tag, since its version name is only
+/// `X.Y.Z`; see installedReleaseVersion in lib/common/app_update.dart.
+Map<String, String> buildDefines({required String env, String? tag}) {
+  return {'APP_ENV': env, 'RELEASE_TAG': ?tag};
+}
+
 List<Step> planBuild(
   PackageContext context, {
   required String env,
+  String? tag,
   required List<ReleaseArch> androidArches,
   required bool verbose,
 }) {
+  final defines = buildDefines(env: env, tag: tag);
   final steps = <Step>[
-    Task('write env.json with APP_ENV=$env', () async {
-      File(
-        context.path('env.json'),
-      ).writeAsStringSync(jsonEncode({'APP_ENV': env}));
+    Task('write env.json with ${jsonEncode(defines)}', () async {
+      File(context.path('env.json')).writeAsStringSync(jsonEncode(defines));
     }),
     Task('install the packaging tools ${context.os.name} is missing', () {
       return ensurePackagingTools(context.os, context.arch);
@@ -171,6 +180,9 @@ List<Step> planBuild(
       Directory(context.outputDirectory).createSync(recursive: true);
     }),
   ];
+  final environment = context.os == ReleaseOs.macos
+      ? macosBuildEnvironment(context.arch)
+      : const <String, String>{};
   final hasUniversal = androidArches.contains(ReleaseArch.universal);
   final splitArches = androidArches
       .where((arch) => arch != ReleaseArch.universal)
@@ -185,6 +197,7 @@ List<Step> planBuild(
           verbose: verbose,
         ),
         workingDirectory: context.root,
+        environment: environment,
       ),
     );
   }
@@ -197,6 +210,8 @@ List<Step> planBuild(
       ),
     );
   }
+  if (context.os == ReleaseOs.macos) steps.add(verifyMacosSlice(context));
+  if (verifyTsnetPin(context) case final task?) steps.add(task);
   return steps;
 }
 
@@ -260,6 +275,7 @@ Future<int> _package(ArgResults results) async {
       ? ReleaseArch.universal
       : desktopArch(
           arches,
+          os: os,
           host: os == host ? hostArch() : null,
           dryRun: dryRun,
         );
@@ -268,7 +284,6 @@ Future<int> _package(ArgResults results) async {
     root: root,
     os: os,
     arch: arch,
-    line: detectReleaseLine(root),
     version: resolved.version,
     channel: env,
     commit: resolved.commit,
@@ -285,6 +300,7 @@ Future<int> _package(ArgResults results) async {
     ...planBuild(
       context,
       env: env,
+      tag: resolved.tag,
       androidArches: androidArches,
       verbose: verbose,
     ),
@@ -296,7 +312,7 @@ Future<int> _package(ArgResults results) async {
   if (dryRun) {
     stdout
       ..writeln(
-        'line ${context.line.name}, version ${context.version}, '
+        'version ${context.version}, '
         'channel $env, commit ${context.commit}'
         '${resolved.tag == null ? '' : ', tag ${resolved.tag}'}',
       )

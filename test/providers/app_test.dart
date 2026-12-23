@@ -1,10 +1,18 @@
+import 'dart:typed_data';
+
 import 'package:fl_clash/common/fixed.dart';
+import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
+import 'package:fl_clash/providers/config.dart';
+import 'package:fl_clash/providers/core.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
+
+import '../helpers/core_mocks.dart';
 
 void main() {
   late ProviderContainer container;
@@ -17,27 +25,44 @@ void main() {
     container.dispose();
   });
 
-  group('AuthorizedTunEnable provider', () {
-    test('default is none', () {
-      expect(
-        container.read(authorizedTunEnableProvider),
-        TunAuthorizationState.none,
-      );
+  test('the rules in force are listed again each time the Core connects, '
+      'and kept while it is away', () async {
+    final mocks = coreMocks();
+    var calls = 0;
+    when(mocks.api.ruleList).thenAnswer((_) async {
+      calls++;
+      return calls == 1
+          ? throw StateError('stopped')
+          : {
+              'rules': [
+                {'type': 'MATCH', 'payload': '', 'target': 'DIRECT'},
+              ],
+            };
     });
+    final container = ProviderContainer(
+      overrides: [
+        coreHandlerProvider.overrideWithValue(
+          CoreController.scoped(mocks.backend),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(activeRulesProvider, (_, _) {}, onError: (_, _) {});
+    final status = container.read(coreStatusProvider.notifier);
 
-    test('can store authorized and unauthorized results', () {
-      final notifier = container.read(authorizedTunEnableProvider.notifier);
-      notifier.update((_) => TunAuthorizationState.authorized);
-      expect(
-        container.read(authorizedTunEnableProvider),
-        TunAuthorizationState.authorized,
-      );
-      notifier.update((_) => TunAuthorizationState.unauthorized);
-      expect(
-        container.read(authorizedTunEnableProvider),
-        TunAuthorizationState.unauthorized,
-      );
-    });
+    await expectLater(
+      container.read(activeRulesProvider.future),
+      throwsStateError,
+    );
+    status.value = CoreStatus.connecting;
+    status.value = CoreStatus.connected;
+    final rules = await container.read(activeRulesProvider.future);
+    expect(rules.holds(0, type: 'MATCH', payload: ''), isTrue);
+
+    status.value = CoreStatus.disconnected;
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(activeRulesProvider).value, same(rules));
+    expect(calls, 2);
   });
 
   group('Packages provider', () {
@@ -127,6 +152,40 @@ void main() {
     test('can set runtime', () {
       container.read(runTimeProvider.notifier).update((_) => 3600);
       expect(container.read(runTimeProvider), 3600);
+    });
+  });
+
+  group('AppVisible provider', () {
+    bool visible() => container.read(appVisibleProvider);
+
+    void setShown(bool shown) =>
+        container.read(appVisibleProvider.notifier).shown = shown;
+
+    void setScreensSeen(bool seen) =>
+        container.read(screensSeenProvider.notifier).value = seen;
+
+    test('a shown window on lit screens is visible', () {
+      expect(visible(), isTrue);
+      setShown(false);
+      expect(visible(), isFalse);
+      setShown(true);
+      expect(visible(), isTrue);
+    });
+
+    test('dark screens hide a shown window until they light up', () {
+      setScreensSeen(false);
+      expect(visible(), isFalse);
+      setShown(true);
+      expect(visible(), isFalse, reason: 'the engine still calls it shown');
+      setScreensSeen(true);
+      expect(visible(), isTrue);
+    });
+
+    test('lit screens leave a hidden window hidden', () {
+      setShown(false);
+      setScreensSeen(false);
+      setScreensSeen(true);
+      expect(visible(), isFalse);
     });
   });
 
@@ -261,7 +320,7 @@ void main() {
     });
 
     test('Requests.addRequest reaches listeners', () {
-      container.read(requestsProvider.notifier).value = FixedList(3);
+      container.read(requestsProvider.notifier).value = ConnectionLog(3);
       var notifications = 0;
       final subscription = container.listen(
         requestsProvider.select((state) => state.revision),
@@ -269,25 +328,23 @@ void main() {
       );
       addTearDown(subscription.close);
 
-      container
-          .read(requestsProvider.notifier)
-          .addRequest(
-            TrackerInfo(
-              id: '1',
-              start: DateTime.utc(2026),
-              metadata: const Metadata(network: 'tcp', host: 'example.com'),
-              chains: const ['Proxy'],
-              rule: 'DOMAIN',
-              rulePayload: 'example.com',
-            ),
-          );
+      container.read(requestsProvider.notifier).addRequests([
+        TrackerInfo(
+          id: 1,
+          start: DateTime.utc(2026),
+          metadata: const Metadata(network: 'tcp', host: 'example.com'),
+          chains: const ['Proxy'],
+          rule: 'DOMAIN',
+          rulePayload: 'example.com',
+        ),
+      ]);
 
       expect(notifications, 1);
       expect(container.read(requestsProvider).length, 1);
     });
 
     test('Requests.updateTraffic updates the requests it names', () {
-      TrackerInfo request(String id) => TrackerInfo(
+      TrackerInfo request(int id) => TrackerInfo(
         id: id,
         upload: 460,
         start: DateTime.utc(2026),
@@ -297,9 +354,9 @@ void main() {
         rulePayload: 'example.com',
       );
       final notifier = container.read(requestsProvider.notifier);
-      notifier.value = FixedList(3);
-      notifier.addRequest(request('a'));
-      notifier.addRequest(request('b'));
+      notifier.value = ConnectionLog(3);
+      notifier.addRequests([request(1)]);
+      notifier.addRequests([request(2)]);
       var notifications = 0;
       final subscription = container.listen(
         requestsProvider.select((state) => state.revision),
@@ -307,12 +364,12 @@ void main() {
       );
       addTearDown(subscription.close);
 
-      notifier.updateTraffic({'gone': (upload: 1, download: 1)});
+      notifier.updateTraffic({99: (upload: 1, download: 1)});
       expect(notifications, 0);
 
       notifier.updateTraffic({
-        'a': (upload: 520, download: 257835),
-        'gone': (upload: 1, download: 1),
+        1: (upload: 520, download: 257835),
+        99: (upload: 1, download: 1),
       });
 
       expect(notifications, 1);
@@ -321,8 +378,58 @@ void main() {
             .read(requestsProvider)
             .list
             .map((request) => (request.id, request.upload, request.download)),
-        [('a', 520, 257835), ('b', 460, 0)],
+        [(1, 520, 257835), (2, 460, 0)],
       );
+    });
+
+    test('Requests notifies once per close, sync and closeAll that changes '
+        'the log, and not for one that changes nothing', () {
+      TrackerInfo request(int id, int second) => TrackerInfo(
+        id: id,
+        start: DateTime.utc(2026).add(Duration(seconds: second)),
+        metadata: const Metadata(network: 'tcp', host: 'example.com'),
+        chains: const ['Proxy'],
+        rule: 'DOMAIN',
+        rulePayload: 'example.com',
+      );
+      final notifier = container.read(requestsProvider.notifier);
+      notifier.value = ConnectionLog(3);
+      notifier.addRequests([request(1, 0)]);
+      notifier.addRequests([request(2, 1)]);
+      notifier.addRequests([request(3, 2)]);
+      var notifications = 0;
+      final subscription = container.listen(
+        requestsProvider.select((state) => state.revision),
+        (_, _) => notifications++,
+      );
+      addTearDown(subscription.close);
+      final later = DateTime.utc(2026, 1, 2);
+      void listOpen(List<TrackerInfo> open) {
+        notifier.poll(
+          open,
+          Int64List.fromList([
+            for (final info in open) trackerDetailHash(info),
+          ]),
+          later,
+        );
+      }
+
+      notifier.close([1], at: later);
+      expect(notifications, 1);
+      notifier.close([1, 99], at: later);
+      expect(notifications, 1);
+
+      listOpen([request(3, 2)]);
+      expect(notifications, 2);
+      expect(container.read(requestsProvider)[2]!.closedAt, later);
+      listOpen([request(3, 2)]);
+      expect(notifications, 2);
+
+      notifier.closeAll(at: later);
+      expect(notifications, 3);
+      notifier.closeAll(at: later);
+      expect(notifications, 3);
+      expect(container.read(requestsProvider).activeCount, 0);
     });
 
     test('Traffics.addTraffic reaches listeners and clear resets', () {
@@ -389,26 +496,6 @@ void main() {
       expect(container.read(delayDataSourceProvider), {
         url: {'B': 20},
       });
-    });
-
-    test('applies a batch of delays as one state change', () {
-      const url = 'https://test.example';
-      final changes = <DelayMap>[];
-      container.listen(delayDataSourceProvider, (_, next) => changes.add(next));
-
-      container.read(delayDataSourceProvider.notifier).setDelays([
-        const Delay(name: 'A', url: url, value: 10),
-        const Delay(name: 'B', url: url, value: -1),
-        const Delay(name: 'A', url: url, value: 20),
-        const Delay(name: 'A', url: 'https://other.example', value: 30),
-      ]);
-
-      expect(changes, [
-        {
-          url: {'A': 20, 'B': -1},
-          'https://other.example': {'A': 30},
-        },
-      ]);
     });
   });
 
@@ -515,6 +602,66 @@ void main() {
   group('CoreStatus provider', () {
     test('default is disconnected', () {
       expect(container.read(coreStatusProvider), CoreStatus.disconnected);
+    });
+  });
+  group('ConfigWarningsState provider', () {
+    const warning = ConfigWarning(
+      level: ConfigWarningLevel.warning,
+      path: 'proxies[1]',
+      message: 'removed',
+    );
+
+    test('live warnings show warning-level items regardless of openLogs', () {
+      container.listen(appSettingProvider, (_, _) {});
+      container.listen(liveConfigWarningsProvider, (_, _) {});
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+      const note = ConfigWarning(
+        level: ConfigWarningLevel.info,
+        path: 'experimental',
+        message: 'ignored',
+      );
+      container.read(configWarningsStateProvider.notifier).report([
+        warning,
+        note,
+      ]);
+      expect(container.read(appSettingProvider).openLogs, isFalse);
+      expect(container.read(liveConfigWarningsProvider), [warning]);
+      final settings = container.read(appSettingProvider.notifier);
+      settings.value = settings.value.copyWith(openLogs: true);
+      expect(container.read(liveConfigWarningsProvider), [warning]);
+      settings.value = settings.value.copyWith(openLogs: false);
+      expect(container.read(liveConfigWarningsProvider), [warning]);
+      expect(container.read(configWarningsStateProvider), [warning, note]);
+    });
+
+    test('the warnings end with the connection to the core', () {
+      container.read(configWarningsStateProvider);
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+      container.read(configWarningsStateProvider.notifier).value = [warning];
+      expect(container.read(configWarningsStateProvider), [warning]);
+
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+
+      expect(container.read(configWarningsStateProvider), isEmpty);
+    });
+
+    test('warnings that land once the core stopped are not kept', () {
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+      container.read(coreStatusProvider.notifier).value =
+          CoreStatus.disconnected;
+
+      container.read(configWarningsStateProvider.notifier).report([warning]);
+
+      expect(container.read(configWarningsStateProvider), isEmpty);
+    });
+
+    test('a starting core keeps the warnings of its setup', () {
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
+
+      container.read(configWarningsStateProvider.notifier).report([warning]);
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+
+      expect(container.read(configWarningsStateProvider), [warning]);
     });
 
     test('why the core stopped is kept until it starts again', () {

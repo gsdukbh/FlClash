@@ -12,7 +12,9 @@ import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/font_family.dart';
 import 'package:fl_clash/views/theme.dart';
 import 'package:fl_clash/views/theme_preview.dart';
+import 'package:fl_clash/views/theme_text_scale.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,13 +84,15 @@ void main() {
           widget is Semantics && widget.properties.label == Color(color).hex,
     );
 
-    testWidgets('starts on blue among the system colors', (tester) async {
+    testWidgets('starts on the default color among the presets', (
+      tester,
+    ) async {
       container
           .read(themeSettingProvider.notifier)
           .update((_) => defaultThemeProps);
       await pumpThemeView(tester);
 
-      expect(readTheme().primaryColor, 0xFF007AFF);
+      expect(readTheme().primaryColor, defaultPrimaryColor);
       for (final color in defaultPrimaryColors) {
         expect(swatch(color), findsOneWidget);
       }
@@ -227,7 +231,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.byTooltip('Add'),
+        find.byTooltip('Add').hitTestable(),
         200,
         scrollable: find.byType(Scrollable).first,
       );
@@ -242,6 +246,32 @@ void main() {
       );
       expect(pad.left, 30);
       expect(pad.right, size.width - 30);
+    });
+
+    testWidgets('resets customized colors and style back to defaults', (
+      tester,
+    ) async {
+      container
+          .read(themeSettingProvider.notifier)
+          .update(
+            (state) => state.copyWith(
+              primaryColors: const [0xFF123456, 0xFF007AFF],
+              primaryColor: 0xFF123456,
+              colorStyle: ColorStyle.soft,
+            ),
+          );
+      await pumpThemeView(tester);
+
+      expect(find.byTooltip('Reset'), findsOneWidget);
+      await tester.tap(find.byTooltip('Reset'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reset'));
+      await tester.pumpAndSettle();
+
+      expect(readTheme().primaryColors, defaultPrimaryColors);
+      expect(readTheme().primaryColor, defaultPrimaryColor);
+      expect(readTheme().colorStyle, ColorStyle.vivid);
+      expect(find.byTooltip('Reset'), findsNothing);
     });
   });
 
@@ -262,6 +292,24 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(readTheme().sidebarBlur, isTrue);
+    });
+  });
+
+  group('filled prefix icons', () {
+    testWidgets('start off, and the toggle turns them on and back', (
+      tester,
+    ) async {
+      await pumpThemeView(tester);
+      final toggle = find.text('Filled icons');
+
+      expect(readTheme().filledPrefixIcons, isFalse);
+      expect(toggle, findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(readTheme().filledPrefixIcons, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(readTheme().filledPrefixIcons, isFalse);
     });
   });
 
@@ -317,7 +365,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(readSetting().floatingNavigationBar, isFalse);
 
-      await tester.tap(find.text('Floating'));
+      await tester.tap(find.text('Floating').last);
       await tester.pumpAndSettle();
       expect(readSetting().floatingNavigationBar, isTrue);
     });
@@ -335,27 +383,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(readSetting().tabAnimation, TabAnimation.fade);
     });
-
-    testWidgets('the preview switches to the destination tapped', (
-      tester,
-    ) async {
-      await pumpThemeView(tester);
-      Finder inPreview(Type type) => find.descendant(
-        of: find.byType(ThemeLivePreview),
-        matching: find.byType(type),
-      );
-      int selected() =>
-          tester.widget<MiniScreen>(inPreview(MiniScreen)).selected;
-
-      for (final destination in [2, 1]) {
-        await tester.tap(inPreview(GestureDetector).at(destination));
-        await tester.pumpAndSettle();
-        expect(selected(), destination);
-      }
-    });
   });
 
   group('font family', () {
+    Finder onCard(String text) => find
+        .descendant(of: find.byType(PressSurface), matching: find.text(text))
+        .first;
+
     setUp(() {
       final reader = systemFontFamiliesReader;
       addTearDown(() => systemFontFamiliesReader = reader);
@@ -383,7 +417,7 @@ void main() {
     }
 
     Future<void> openFonts(WidgetTester tester) async {
-      await tester.tap(find.text('Aa').first);
+      await tester.tap(onCard('Aa'));
       await tester.pumpAndSettle();
       await pumpSettled(tester);
     }
@@ -394,7 +428,7 @@ void main() {
       await pumpThemeView(tester);
 
       expect(readTheme().fontFamily, isNull);
-      expect(find.text('Default'), findsOneWidget);
+      expect(onCard('Default'), findsOneWidget);
 
       await openFonts(tester);
       expect(
@@ -414,8 +448,8 @@ void main() {
       expect(readTheme().fontFamily, isNull);
     });
 
-    testWidgets('lists the fonts as the sheet opens and gives the names '
-        'their fonts once it has stopped', (tester) async {
+    testWidgets('opens the sheet immediately and reveals the font list with '
+        'their own fonts once it has stopped', (tester) async {
       var reads = 0;
       systemFontFamiliesReader = () async {
         reads++;
@@ -423,20 +457,20 @@ void main() {
       };
       await pumpThemeView(tester);
 
-      await tester.tap(find.text('Aa').first);
+      await tester.tap(onCard('Aa'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.pump(const Duration(milliseconds: 16));
       expect(reads, 1);
-      expect(fontsIllustration, findsNothing);
-      expect(inPage('Arrival Sans'), findsOneWidget);
       expect(
         isRouteMoving(tester.element(find.byType(FontFamilyView))),
         isTrue,
       );
-      expect(previewFamilyOf(tester, 'Arrival Sans'), isNot('Arrival Sans'));
+      expect(fontsIllustration, findsOneWidget);
+      expect(inPage('Arrival Sans'), findsNothing);
 
       await pumpSettled(tester);
+      expect(fontsIllustration, findsNothing);
+      expect(inPage('Arrival Sans'), findsOneWidget);
       expect(previewFamilyOf(tester, 'Arrival Sans'), 'Arrival Sans');
     });
 
@@ -490,12 +524,9 @@ void main() {
       systemFontFamiliesReader = () => families.future;
       await pumpThemeView(tester);
 
-      await tester.tap(find.text('Aa').first);
+      await tester.tap(onCard('Aa'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(fontsIllustration, findsNothing);
-
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 50));
       expect(fontsIllustration, findsOneWidget);
       expect(inPage('Default'), findsNothing);
 
@@ -512,13 +543,10 @@ void main() {
       await pumpThemeView(tester);
 
       expect(
-        tester.widget<Text>(find.text('Beta Serif')).style?.fontFamily,
+        tester.widget<Text>(onCard('Beta Serif')).style?.fontFamily,
         'Beta Serif',
       );
-      expect(
-        tester.widget<Text>(find.text('Aa').first).style?.fontFamily,
-        'Beta Serif',
-      );
+      expect(tester.widget<Text>(onCard('Aa')).style?.fontFamily, 'Beta Serif');
     });
 
     testWidgets('gives each name its own font one per frame', (tester) async {
@@ -529,7 +557,7 @@ void main() {
         return families;
       };
       await pumpThemeView(tester);
-      await tester.tap(find.text('Aa').first);
+      await tester.tap(onCard('Aa'));
       for (var i = 0; i < 20 && !loaded; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
@@ -570,6 +598,10 @@ void main() {
   });
 
   group('text scale', () {
+    Finder percent(String value) => find.descendant(
+      of: find.byType(ThemeTextScaleItem),
+      matching: find.text(value),
+    );
     testWidgets('follows the system until custom is picked', (tester) async {
       await pumpThemeView(tester);
 
@@ -588,22 +620,45 @@ void main() {
       expect(readTheme().textScale.enable, isFalse);
     });
 
-    testWidgets('writes the scale only when the drag ends', (tester) async {
-      await pumpThemeView(tester);
-      await tester.tap(find.text('Custom'));
-      await tester.pumpAndSettle();
-      final before = readTheme().textScale.scale;
+    testWidgets(
+      'updates the percentage and preview live while dragging and commits on release',
+      (tester) async {
+        await pumpThemeView(tester);
+        await tester.tap(find.text('Custom'));
+        await tester.pumpAndSettle();
+        final before = readTheme().textScale.scale;
+        final previewQuery = find
+            .ancestor(
+              of: find.text('Aa').last,
+              matching: find.byType(MediaQuery),
+            )
+            .first;
 
-      final slider = find.byType(Slider);
-      final gesture = await tester.startGesture(tester.getCenter(slider));
-      await gesture.moveBy(const Offset(120, 0));
-      await tester.pump();
-      expect(readTheme().textScale.scale, before);
+        expect(percent('100%'), findsOneWidget);
+        expect(
+          tester.widget<MediaQuery>(previewQuery).data.textScaler.scale(10) /
+              10,
+          closeTo(1.0, 1e-6),
+        );
 
-      await gesture.up();
-      await tester.pumpAndSettle();
-      expect(readTheme().textScale.scale, isNot(before));
-    });
+        final slider = find.byType(Slider);
+        final gesture = await tester.startGesture(tester.getCenter(slider));
+        await gesture.moveBy(const Offset(120, 0));
+        await tester.pump();
+
+        final draftScale =
+            tester.widget<MediaQuery>(previewQuery).data.textScaler.scale(10) /
+            10;
+        expect(readTheme().textScale.scale, before);
+        expect(draftScale, greaterThan(1.0));
+        expect(percent('100%'), findsNothing);
+        expect(percent('${(draftScale * 100).round()}%'), findsOneWidget);
+
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(readTheme().textScale.scale, closeTo(draftScale, 1e-6));
+      },
+    );
 
     testWidgets('resets a custom scale to 100%', (tester) async {
       container
@@ -614,13 +669,72 @@ void main() {
 
       await pumpThemeView(tester);
 
-      expect(find.text('120%'), findsOneWidget);
+      expect(percent('120%'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Reset').last);
       await tester.pumpAndSettle();
 
       expect(readTheme().textScale.scale, 1);
-      expect(find.text('100%'), findsOneWidget);
+      expect(percent('100%'), findsOneWidget);
+    });
+
+    testWidgets('drops the shadow of the held text scale lens onto the card '
+        'under it', (tester) async {
+      const size = Size(400, 860);
+      container.read(viewSizeProvider.notifier).value = size;
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final key = GlobalKey();
+      debugDisableShadows = false;
+      try {
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: key,
+            child: UncontrolledProviderScope(
+              container: container,
+              child: const TestApp(
+                liquidGlass: LiquidGlassQuality.ultra,
+                themeMode: ThemeMode.light,
+                child: ThemeView(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final control = find.byType(SegmentedControl<bool>);
+        await tester.scrollUntilVisible(
+          control,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await Scrollable.ensureVisible(tester.element(control), alignment: 0.4);
+        await tester.pumpAndSettle();
+        final box = tester.getRect(control);
+        final thumb = box.left + box.width / 4;
+        final gesture = await tester.startGesture(Offset(thumb, box.center.dy));
+        await tester.pumpAndSettle();
+
+        final image =
+            (key.currentContext!.findRenderObject()! as RenderRepaintBoundary)
+                .toImageSync();
+        await tester.runAsync(() async {
+          final bytes = (await image.toByteData())!;
+          final y = (box.bottom + segmentedControlOverhangY + 2).round();
+          int redAt(double x) =>
+              bytes.getUint8((y * image.width + x.round()) * 4);
+          expect(
+            redAt(box.right - box.width / 4) - redAt(thumb),
+            greaterThan(6),
+          );
+        });
+        image.dispose();
+
+        await gesture.up();
+        await tester.pumpAndSettle();
+      } finally {
+        debugDisableShadows = true;
+      }
     });
   });
 }

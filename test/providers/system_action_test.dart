@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:ui' show Brightness, Color;
 
 import 'package:fl_clash/common/app_ports.dart';
+import 'package:fl_clash/common/network.dart';
 import 'package:fl_clash/common/preferences.dart';
+import 'package:fl_clash/models/app.dart';
 import 'package:fl_clash/models/config.dart';
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/actions/system_exit.dart';
+import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/state.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +35,9 @@ class TestSystemAction extends SystemAction {
       Error.throwWithStackTrace(error, StackTrace.current);
     }
   }
+
+  @override
+  Future<void> restoreSystemProxy() async => calls.add('restore');
 
   @override
   Future<void> closeWindow() async => calls.add('window');
@@ -99,6 +105,8 @@ void main() {
     final calls = <String>[];
     final coordinator = SystemExitCoordinator(
       watchdogDuration: const Duration(hours: 1),
+      restoreDeadline: const Duration(hours: 1),
+      restoreSystemProxy: () async {},
       closeWindow: () async => calls.add('window'),
       closeCore: () async {
         calls.add('core');
@@ -122,21 +130,30 @@ void main() {
     expect(calls, ['cleanup', 'window', 'core', 'exit']);
   });
 
-  test('watchdog and normal completion share one application exit', () async {
+  testWidgets('watchdog and normal completion share one application exit', (
+    tester,
+  ) async {
     final closeCoreCompleter = Completer<void>();
     var exitCount = 0;
     final coordinator = SystemExitCoordinator(
       watchdogDuration: const Duration(milliseconds: 1),
+      restoreDeadline: const Duration(hours: 1),
+      restoreSystemProxy: () async {},
       closeWindow: () async {},
       closeCore: () => closeCoreCompleter.future,
       exitApplication: () async => exitCount++,
     );
 
     final operation = coordinator.exit(cleanup: () async {});
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await tester.pump();
+
+    expect(exitCount, 0);
+
+    await tester.pump(const Duration(milliseconds: 1));
 
     expect(exitCount, 1);
     closeCoreCompleter.complete();
+    await tester.pump();
     await operation;
     expect(exitCount, 1);
   });
@@ -145,6 +162,8 @@ void main() {
     final calls = <String>[];
     final coordinator = SystemExitCoordinator(
       watchdogDuration: const Duration(hours: 1),
+      restoreDeadline: const Duration(hours: 1),
+      restoreSystemProxy: () async {},
       closeWindow: () async => calls.add('window'),
       closeCore: () async => calls.add('core'),
       exitApplication: () async => calls.add('exit'),
@@ -162,6 +181,88 @@ void main() {
 
     expect(calls, ['cleanup', 'window', 'core', 'exit']);
   });
+
+  SystemExitCoordinator hangingCoordinator(
+    List<String> calls, {
+    required ExitStep restoreSystemProxy,
+    ExitStep? closeCore,
+  }) {
+    return SystemExitCoordinator(
+      watchdogDuration: const Duration(seconds: 3),
+      restoreDeadline: const Duration(seconds: 10),
+      restoreSystemProxy: restoreSystemProxy,
+      closeWindow: () async {},
+      closeCore: closeCore ?? () => Completer<void>().future,
+      exitApplication: () async => calls.add('exit'),
+    );
+  }
+
+  testWidgets(
+    'a shutdown that finishes first exits once the system proxy is restored',
+    (tester) async {
+      final restored = Completer<void>();
+      final calls = <String>[];
+      final coordinator = hangingCoordinator(
+        calls,
+        restoreSystemProxy: () => restored.future,
+        closeCore: () async {},
+      );
+
+      final operation = coordinator.exit(cleanup: () async {});
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(calls, isEmpty);
+
+      restored.complete();
+      await tester.pump();
+      await operation;
+
+      expect(calls, ['exit']);
+    },
+  );
+
+  testWidgets(
+    'a watchdog that fires first exits once the system proxy is restored',
+    (tester) async {
+      final restored = Completer<void>();
+      final calls = <String>[];
+      final coordinator = hangingCoordinator(
+        calls,
+        restoreSystemProxy: () => restored.future,
+      );
+
+      unawaited(coordinator.exit(cleanup: () async {}));
+      await tester.pump(const Duration(seconds: 5));
+
+      expect(calls, isEmpty);
+
+      restored.complete();
+      await tester.pump();
+
+      expect(calls, ['exit']);
+    },
+  );
+
+  testWidgets(
+    'a system proxy restore that never finishes holds the exit back only '
+    'until its deadline',
+    (tester) async {
+      final calls = <String>[];
+      final coordinator = hangingCoordinator(
+        calls,
+        restoreSystemProxy: () => Completer<void>().future,
+      );
+
+      unawaited(coordinator.exit(cleanup: () async {}));
+      await tester.pump(const Duration(milliseconds: 9999));
+
+      expect(calls, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 1));
+
+      expect(calls, ['exit']);
+    },
+  );
 
   group('SystemAction exit orchestration', () {
     late TestSystemAction action;
@@ -189,7 +290,7 @@ void main() {
     test('runs cleanup, window, Core and application exit in order', () async {
       await notifier().handleExit();
 
-      expect(action.calls, ['cleanup', 'window', 'core', 'exit']);
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core', 'exit']);
       expect(action.cleanupNeedSave, [true]);
     });
 
@@ -206,12 +307,12 @@ void main() {
       final second = notifier().handleExit(true);
       await Future<void>.delayed(Duration.zero);
 
-      expect(action.calls, ['cleanup', 'window', 'core']);
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core']);
 
       action.closeCoreGate!.complete();
       await Future.wait([first, second]);
 
-      expect(action.calls, ['cleanup', 'window', 'core', 'exit']);
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core', 'exit']);
       expect(action.cleanupNeedSave, [true]);
     });
 
@@ -219,37 +320,41 @@ void main() {
       await notifier().handleExit();
       await notifier().handleExit();
 
-      expect(action.calls, ['cleanup', 'window', 'core', 'exit']);
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core', 'exit']);
     });
 
-    test(
-      'the watchdog exits the application when Core shutdown hangs',
-      () async {
-        action.watchdog = const Duration(milliseconds: 1);
-        action.closeCoreGate = Completer<void>();
+    testWidgets('the watchdog exits the application when Core shutdown hangs', (
+      tester,
+    ) async {
+      action.watchdog = const Duration(milliseconds: 1);
+      action.closeCoreGate = Completer<void>();
 
-        final operation = notifier().handleExit();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      final operation = notifier().handleExit();
+      await tester.pump();
 
-        expect(action.calls, ['cleanup', 'window', 'core', 'exit']);
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core']);
 
-        action.closeCoreGate!.complete();
-        await operation;
+      await tester.pump(const Duration(milliseconds: 1));
 
-        expect(
-          action.calls.where((call) => call == 'exit').length,
-          1,
-          reason: 'the watchdog and normal completion share one exit',
-        );
-      },
-    );
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core', 'exit']);
+
+      action.closeCoreGate!.complete();
+      await tester.pump();
+      await operation;
+
+      expect(
+        action.calls.where((call) => call == 'exit').length,
+        1,
+        reason: 'the watchdog and normal completion share one exit',
+      );
+    });
 
     test('a cleanup failure still closes the window, Core and app', () async {
       action.cleanupError = StateError('cleanup failed');
 
       await expectLater(notifier().handleExit(), throwsStateError);
 
-      expect(action.calls, ['cleanup', 'window', 'core', 'exit']);
+      expect(action.calls, ['restore', 'cleanup', 'window', 'core', 'exit']);
     });
   });
 
@@ -273,7 +378,8 @@ void main() {
       await action.persist();
 
       expect(container.read(windowSettingProvider), geometry);
-      expect((await preferences.getConfig())?.windowProps, geometry);
+      final stored = Config.fromJson((await preferences.getConfigMap())!);
+      expect(stored.windowProps, geometry);
     },
   );
 
@@ -302,7 +408,27 @@ void main() {
       container.read(systemActionProvider.notifier);
       await action.persist();
 
-      expect((await preferences.getConfig())?.windowProps, current);
+      final stored = Config.fromJson((await preferences.getConfigMap())!);
+      expect(stored.windowProps, current);
+    },
+  );
+
+  test(
+    'keeps the local IP shown while it reads the interfaces again',
+    () async {
+      final lister = listNetworkInterfaces;
+      addTearDown(() => listNetworkInterfaces = lister);
+      listNetworkInterfaces = ({bool includeLoopback = false}) async => [];
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.listen(localIpProvider, (_, _) {});
+      container.read(localIpProvider.notifier).value = '192.168.1.23';
+      final seen = <String?>[];
+      container.listen(localIpProvider, (_, next) => seen.add(next));
+
+      await container.read(systemActionProvider.notifier).updateLocalIp();
+
+      expect(seen, ['']);
     },
   );
 
@@ -322,6 +448,19 @@ void main() {
       container.read(systemActionProvider.notifier).updateTun();
 
       expect(container.read(patchClashConfigProvider).tun.enable, !before);
+    });
+
+    test('updateTun flips the saved TUN after a failure', () {
+      container
+          .read(patchClashConfigProvider.notifier)
+          .update((state) => state.copyWith.tun(enable: true));
+      container.read(tunAuthorizationStateProvider.notifier).value =
+          const TunDisabled();
+
+      container.read(systemActionProvider.notifier).updateTun();
+
+      expect(container.read(patchClashConfigProvider).tun.enable, isFalse);
+      expect(container.read(tunAuthorizationStateProvider), isA<TunDisabled>());
     });
 
     test('updateSystemProxy flips the system proxy flag', () {

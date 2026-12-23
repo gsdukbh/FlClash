@@ -1,10 +1,17 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/models/custom_profile_import.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/mitm.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/config/tun.dart';
 import 'package:fl_clash/views/profiles/add.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
@@ -14,7 +21,11 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../helpers/app_paths.dart';
+import '../helpers/glyph_finders.dart';
+import '../helpers/module_reads.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_database_providers.dart';
 import '../helpers/test_profiles.dart';
@@ -73,6 +84,55 @@ class _RecordingProfilesAction extends ProfilesAction {
       ref.read(profilesProvider.notifier).del(id);
 }
 
+final class _Upload extends PlatformFile {
+  @override
+  Future<Uint8List> readAsBytes() async => Uint8List(1);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Picker extends FilePickerPlatform {
+  @override
+  Future<PlatformFile?> pickFile({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async => _Upload();
+}
+
+class _ImportAction extends ProfilesAction {
+  int imports = 0;
+  @override
+  Future<CustomProfileImport> readCustomImport(
+    int profileId,
+    Uint8List bytes,
+  ) async => (
+    proxyProviders: const <ImportedProvider>[],
+    ruleProviders: const <ImportedProvider>[],
+    proxies: const <Map<String, dynamic>>[],
+    proxyGroups: const <ProxyGroup>[],
+    rules: [Rule.parse('MATCH,DIRECT')],
+    overrides: const ProfileOverrides(),
+    skipped: 1050,
+  );
+  @override
+  Future<void> importCustomProfile(
+    int profileId,
+    CustomProfileImport config,
+  ) async {
+    imports++;
+  }
+}
+
 class _RecordingSetupAction extends SetupAction {
   _RecordingSetupAction({this.applied = true});
 
@@ -89,11 +149,7 @@ class _RecordingSetupAction extends SetupAction {
   }
 
   @override
-  Future<bool> applyProfile({
-    bool silence = false,
-    bool force = false,
-    Future<void> Function()? preloadInvoke,
-  }) async {
+  Future<bool> applyProfile({bool silence = false, bool force = false}) async {
     applyCalls++;
     return true;
   }
@@ -325,6 +381,8 @@ void main() {
     Future<void> pumpCustom(
       WidgetTester tester, {
       List<ProxyGroup> groups = const [],
+      _ImportAction? action,
+      List<Override> overrides = const [],
     }) async {
       setViewport(tester);
       final profile = Profile.custom(label: 'mine').copyWith(
@@ -338,6 +396,8 @@ void main() {
       );
       final container = ProviderContainer(
         overrides: [
+          ...overrides,
+          if (action != null) profilesActionProvider.overrideWith(() => action),
           profilesProvider.overrideWith(() => TestProfiles([profile])),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           profileRulesProvider.overrideWith2((_) => _TestProfileRules([])),
@@ -370,6 +430,47 @@ void main() {
       );
       await tester.pumpAndSettle();
     }
+
+    group('template', () {
+      setUp(() => useAppPaths(Directory.systemTemp));
+      testWidgets('only a confirmed import shows the exact number skipped', (
+        tester,
+      ) async {
+        final previous = FilePickerPlatform.instance;
+        addTearDown(() => FilePickerPlatform.instance = previous);
+        FilePickerPlatform.instance = _Picker();
+        final action = _ImportAction();
+        await pumpCustom(tester, action: action);
+        final l = currentAppLocalizations;
+        for (final choice in [l.cancel, l.replace]) {
+          for (final label in [l.import, l.importFile, choice]) {
+            await tester.tap(find.text(label));
+            await tester.pump();
+            if (label == l.importFile) {
+              for (
+                var i = 0;
+                i < 12 && find.text(choice).evaluate().isEmpty;
+                i++
+              ) {
+                await tester.pump(const Duration(milliseconds: 100));
+              }
+              await tester.pump(const Duration(milliseconds: 500));
+            } else {
+              await tester.pumpAndSettle();
+            }
+          }
+          final accepted = choice == l.replace;
+          expect(action.imports, accepted ? 1 : 0);
+          expect(
+            find.text(l.customImportSkipped(1050), findRichText: true),
+            accepted ? findsOneWidget : findsNothing,
+          );
+        }
+        expect(l.customImportSkipped(1050), contains('1050'));
+        await tester.tap(find.text(l.confirm));
+        await tester.pumpAndSettle();
+      });
+    });
 
     Finder tile(String label) =>
         find.ancestor(of: find.text(label), matching: find.byType(ListItem));
@@ -470,6 +571,47 @@ void main() {
       );
     });
 
+    testWidgets('lists no exit of a MITM module', (tester) async {
+      await pumpCustom(
+        tester,
+        overrides: [
+          enabledMitmModulesProvider.overrideWith(
+            (_) async => [
+              (
+                module: MitmModule(
+                  id: 1,
+                  name: 'Sample',
+                  lastUpdateTime: DateTime(2026),
+                  order: 0,
+                ),
+                details: moduleDetails(
+                  '',
+                  moduleRead(
+                    rules: [
+                      moduleRule(
+                        1,
+                        'DOMAIN,a.example',
+                        'Streaming',
+                        builtin: false,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final l = currentAppLocalizations;
+      await tester.tap(tile(l.more));
+      await tester.pumpAndSettle();
+
+      expect(find.text('NTP'), findsOneWidget);
+      expect(find.text(l.outboundExit), findsNothing);
+      expect(find.text('Streaming'), findsNothing);
+    });
+
     testWidgets('gathers the rarely changed sections on a more page', (
       tester,
     ) async {
@@ -480,9 +622,12 @@ void main() {
       Finder state(String title, String text) =>
           find.descendant(of: row(title), matching: find.text(text));
 
+      expectVariedGlyphSections([4]);
       expect(tile(l.dialerProxy), findsNothing);
       await tester.tap(tile(l.more));
       await tester.pumpAndSettle();
+      expectVariedGlyphSections([4]);
+      expectVariedGlyphSections([3], hidden: {AppGlyphs.vpn});
       expect(state(l.dialerProxy, l.none), findsOneWidget);
       expect(state('NTP', l.enabled), findsOneWidget);
       expect(state(l.sniffer, l.disabled), findsOneWidget);
@@ -670,96 +815,97 @@ void main() {
       expect(container.read(profilesProvider), isEmpty);
     });
 
-    testWidgets('starts opening once its rules are in', (tester) async {
-      final profile = Profile.custom(label: 'mine');
-      final rules = StreamController<List<Rule>>();
-      addTearDown(rules.close);
-      final container = buildContainer([profile], rules: rules.stream);
-      setViewport(tester);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: TestApp(
-            child: Builder(
-              builder: (context) => FilledButton(
-                onPressed: () => BaseNavigator.push(
-                  context,
-                  CustomProfileView(profileId: profile.id),
+    testWidgets(
+      'opens immediately while its rules load and reveals once settled',
+      (tester) async {
+        final profile = Profile.custom(label: 'mine');
+        final rules = StreamController<List<Rule>>();
+        addTearDown(rules.close);
+        final container = buildContainer([profile], rules: rules.stream);
+        setViewport(tester);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: TestApp(
+              child: Builder(
+                builder: (context) => FilledButton(
+                  onPressed: () => BaseNavigator.push(
+                    context,
+                    CustomProfileView(profileId: profile.id),
+                  ),
+                  child: const Text('open'),
                 ),
-                child: const Text('open'),
               ),
             ),
           ),
-        ),
-      );
+        );
 
-      await tester.tap(find.text('open'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
-      final route = ModalRoute.of(tester.element(editor))!;
-      expect(route.animation!.value, 0);
+        await tester.tap(find.text('open'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final route = ModalRoute.of(tester.element(editor))!;
+        expect(route.animation!.value, greaterThan(0));
+        expect(find.byType(ActivityIndicator), findsOneWidget);
 
-      rules.add(const []);
-      await tester.pump(Duration.zero);
-      await tester.pump(Duration.zero);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(route.animation!.value, greaterThan(0));
-      await tester.pumpAndSettle();
-    });
+        rules.add(const []);
+        await tester.pump();
+        expect(find.text(currentAppLocalizations.rule), findsNothing);
 
-    testWidgets('builds its proxy groups a frame after the rest, held still', (
-      tester,
-    ) async {
-      final profile = Profile.custom(label: 'mine');
-      final rules = StreamController<List<Rule>>();
-      addTearDown(rules.close);
-      final container = buildContainer(
-        [profile],
-        groups: [
-          for (var id = 1; id <= 8; id++)
-            ProxyGroup(id: id, name: 'G$id', type: GroupType.Selector),
-        ],
-        rules: rules.stream,
-      );
-      setViewport(tester);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: TestApp(
-            child: Builder(
-              builder: (context) => FilledButton(
-                onPressed: () => BaseNavigator.push(
-                  context,
-                  CustomProfileView(profileId: profile.id),
+        await tester.pumpAndSettle();
+        expect(find.text(currentAppLocalizations.rule), findsOneWidget);
+        expect(find.byType(ActivityIndicator), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'builds its proxy groups a frame after the overview once settled',
+      (tester) async {
+        final profile = Profile.custom(label: 'mine');
+        final rules = StreamController<List<Rule>>();
+        addTearDown(rules.close);
+        final container = buildContainer(
+          [profile],
+          groups: [
+            for (var id = 1; id <= 8; id++)
+              ProxyGroup(id: id, name: 'G$id', type: GroupType.Selector),
+          ],
+          rules: rules.stream,
+        );
+        setViewport(tester);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: TestApp(
+              child: Builder(
+                builder: (context) => FilledButton(
+                  onPressed: () => BaseNavigator.push(
+                    context,
+                    CustomProfileView(profileId: profile.id),
+                  ),
+                  child: const Text('open'),
                 ),
-                child: const Text('open'),
               ),
             ),
           ),
-        ),
-      );
-      await tester.tap(find.text('open'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
-      final route = ModalRoute.of(tester.element(editor))!;
-      final overview = find.text(currentAppLocalizations.rule);
-      Finder group(int id) => find.text('G$id', skipOffstage: false);
+        );
+        await tester.tap(find.text('open'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final overview = find.text(currentAppLocalizations.rule);
+        Finder group(int id) => find.text('G$id', skipOffstage: false);
 
-      rules.add(const []);
-      await tester.pump(Duration.zero);
-      expect(overview, findsOneWidget);
-      expect(group(1), findsNothing);
-      expect(route.animation!.value, 0);
+        rules.add(const []);
+        for (var i = 0; i < 30 && overview.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(overview, findsOneWidget);
+        expect(group(1), findsNothing);
 
-      await tester.pump(Duration.zero);
-      expect(group(1), findsOneWidget);
-      expect(route.animation!.value, 0);
-
-      await tester.pump(Duration.zero);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(route.animation!.value, greaterThan(0));
-      await tester.pumpAndSettle();
-    });
+        await tester.pump();
+        expect(group(1), findsOneWidget);
+        await tester.pumpAndSettle();
+      },
+    );
 
     testWidgets('is dropped on leaving it as it was created', (tester) async {
       final profile = Profile.custom(label: 'Unnamed');

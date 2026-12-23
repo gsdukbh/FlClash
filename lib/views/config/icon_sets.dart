@@ -21,15 +21,9 @@ class IconSetsView extends ConsumerStatefulWidget {
 }
 
 class _IconSetsViewState extends ConsumerState<IconSetsView> {
-  late final IconSetsAction _iconSetsAction;
+  late final _iconSetsAction = ref.read(iconSetsActionProvider.notifier);
 
-  @override
-  void initState() {
-    super.initState();
-    _iconSetsAction = ref.read(iconSetsActionProvider.notifier);
-  }
-
-  Future<void> _run(FutureOr<IconSet> Function() task, {String? title}) {
+  Future<void> _run(Future<IconSet?> Function() task, {String? title}) {
     return globalState.loadingRun(task, title: title, tag: LoadingTag.iconSets);
   }
 
@@ -76,9 +70,7 @@ class _IconSetsViewState extends ConsumerState<IconSetsView> {
         ),
       );
       if (name != null && mounted) {
-        ref
-            .read(iconSetsProvider.notifier)
-            .put(iconSet.copyWith(name: name.trim()));
+        await _run(() => _iconSetsAction.edit(iconSet, name.trim()));
       }
       return;
     }
@@ -91,15 +83,14 @@ class _IconSetsViewState extends ConsumerState<IconSetsView> {
     if (res == null || !mounted) {
       return;
     }
-    final next = iconSet.copyWith(
-      name: res.label.isNotEmpty ? res.label : iconSet.name,
-      url: res.url,
+    await _run(
+      () => _iconSetsAction.edit(
+        iconSet,
+        res.label,
+        url: res.url == iconSet.url ? null : res.url,
+      ),
+      title: res.label.isEmpty ? iconSet.name : res.label,
     );
-    if (next.url == iconSet.url) {
-      ref.read(iconSetsProvider.notifier).put(next);
-      return;
-    }
-    await _run(() => _iconSetsAction.sync(next), title: next.name);
   }
 
   Future<void> _handleDelete(IconSet iconSet) async {
@@ -159,7 +150,9 @@ class _IconSetsViewState extends ConsumerState<IconSetsView> {
         child: ItemPositionProvider(
           position: ItemPosition.get(index, iconSets.length),
           child: DecorationListItem(
-            contentPadding: const EdgeInsets.only(left: 16),
+            contentPadding: EdgeInsetsDirectional.only(
+              start: context.listInsets.leading,
+            ),
             leading: SizedBox.square(
               dimension: 32,
               child: IconTheme.merge(
@@ -197,10 +190,12 @@ class _IconSetsViewState extends ConsumerState<IconSetsView> {
         illustration: NullStatusIllustration.icons,
       ),
       child: PrismReorderableListView(
-        padding: const EdgeInsets.all(16).copyWith(
-          top: context.contentTopPadding,
-          bottom: 16 + context.bottomInset,
-        ),
+        padding: context.listInsets
+            .page(top: 16, bottom: 16)
+            .copyWith(
+              top: context.contentTopPadding,
+              bottom: 16 + context.bottomInset,
+            ),
         itemCount: iconSets.length,
         itemBuilder: (_, index) => _buildItem(iconSets, index),
         proxyDecorator: (_, index, animation) {

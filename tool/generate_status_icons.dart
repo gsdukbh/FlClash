@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:xml/xml.dart';
+
 import 'src/icons/ico.dart';
 
 const sourceDir = 'assets_source/images/icon';
@@ -14,8 +16,6 @@ const macosStatusIconSources = {
 };
 const trayBaseSize = 18;
 const trayScales = [1, 2, 3, 4];
-const appIconSource = 'assets/images/icon.png';
-const appIconOutput = 'windows/runner/resources/app_icon.ico';
 
 Future<void> main() async {
   final rsvgConvert = await _findExecutable('rsvg-convert');
@@ -61,8 +61,6 @@ Future<void> main() async {
         macosOutputDir,
       );
     }
-    final appIcon = await renderer.wrapRaster(File(appIconSource));
-    await _writeIco(renderer, appIcon, File(appIconOutput));
   } finally {
     if (tempDir.existsSync()) {
       await tempDir.delete(recursive: true);
@@ -91,7 +89,7 @@ Future<void> _writeIco(
   _Renderer renderer,
   File source,
   File output, {
-  List<int> sizes = icoSizes,
+  required List<int> sizes,
 }) async {
   final entries = [
     for (final size in sizes)
@@ -137,29 +135,22 @@ class _Renderer {
     return output.readAsBytes();
   }
 
-  // librsvg only follows image references inside the SVG's own directory, so
-  // the raster is copied next to its wrapper before rendering.
-  Future<File> wrapRaster(File raster) async {
-    final copy = await raster.copy('${tempDir.path}/${_basename(raster)}');
-    final wrapper = File('${tempDir.path}/${_basename(raster)}.svg');
-    await wrapper.writeAsString(
-      '<svg xmlns="http://www.w3.org/2000/svg" '
-      'xmlns:xlink="http://www.w3.org/1999/xlink" '
-      'width="256" height="256" viewBox="0 0 256 256">'
-      '<image xlink:href="${_basename(copy)}" width="256" height="256"/>'
-      '</svg>',
-    );
-    return wrapper;
-  }
-
   Future<File> monochrome(File source) async {
     final copy = File('${tempDir.path}/mono-${_basename(source)}');
-    await copy.writeAsString(
-      (await source.readAsString()).replaceAllMapped(
-        RegExp(r'\b(fill|stroke)="(?!none")[^"]*"'),
-        (match) => '${match[1]}="#000000"',
-      ),
-    );
+    final document = XmlDocument.parse(await source.readAsString());
+    document.descendantElements
+        .where((element) => element.getAttribute('id') == 'lights')
+        .toList()
+        .forEach((lights) => lights.remove());
+    for (final element in document.descendantElements) {
+      for (final paint in element.attributes) {
+        if (const {'fill', 'stroke'}.contains(paint.name.local) &&
+            paint.value != 'none') {
+          paint.value = '#000000';
+        }
+      }
+    }
+    await copy.writeAsString(document.toXmlString());
     return copy;
   }
 

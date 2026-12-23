@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rust_api/window.dart';
+import 'package:native/window.dart';
 
 /// Records every window call as a [MethodCall] and answers queries through
 /// [responder]; a query it leaves unanswered reads as false.
@@ -131,6 +131,11 @@ class FakeDesktopWindow extends DesktopWindow {
   @override
   Future<void> setTitleBarStyle(TitleBarStyle style) {
     return _call('setTitleBarStyle', {'style': style.name});
+  }
+
+  @override
+  Future<void> setCaptionButtonsWidth(double width) {
+    return _call('setCaptionButtonsWidth', {'width': width});
   }
 
   @override

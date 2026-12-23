@@ -3,6 +3,7 @@ library;
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/clash_config.dart';
+import 'package:fl_clash/models/config.dart' show tailscaleOutbound;
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -17,8 +18,8 @@ const _ruleRowVerticalPadding = 7.0;
 /// Rule lists run to thousands of rows, so a rule row is padded tighter than
 /// other list rows.
 double get ruleItemHeight =>
-    globalState.measure.listTitleHeight +
-    globalState.measure.listSubtitleHeight +
+    globalState.measure.listTitleHeight() +
+    globalState.measure.listSubtitleHeight() +
     2 * _ruleRowVerticalPadding;
 
 class RuleItem extends StatelessWidget {
@@ -34,6 +35,7 @@ class RuleItem extends StatelessWidget {
   final void Function()? onSelected;
   final void Function(Rule rule)? onEdit;
   final String? Function(Rule rule)? invalidMessageOf;
+  final List<String> meshOutbounds;
 
   const RuleItem({
     super.key,
@@ -42,6 +44,7 @@ class RuleItem extends StatelessWidget {
     this.onSelected,
     this.onEdit,
     this.invalidMessageOf,
+    required this.meshOutbounds,
     this.isEditing = false,
   });
 
@@ -62,6 +65,8 @@ class RuleItem extends StatelessWidget {
         'DIRECT' || 'COMPATIBLE' => context.colorScheme.success,
         'REJECT' || 'REJECT-DROP' => context.colorScheme.warning,
         'PASS' || 'PASS-RULE' || 'GLOBAL' => context.colorScheme.tertiary,
+        _ when meshOutbounds.contains(rule.ruleTarget) =>
+          context.colorScheme.tertiary,
         _ => null,
       };
       if (color != null) {
@@ -113,7 +118,7 @@ class RuleItem extends StatelessWidget {
         builder: (context, constraints) {
           final labelStyle = DefaultTextStyle.of(context).style.toJetBrainsMono;
           final actionWidth = globalState.measure
-              .computeTextSize(Text(rule.ruleAction.name, style: labelStyle))
+              .computeTextSize(Text(rule.ruleAction.value, style: labelStyle))
               .width;
           final maxWidth = constraints.maxWidth;
           final targetMaxWidth = (maxWidth - _labelTargetGap - actionWidth)
@@ -201,7 +206,7 @@ class _RuleItemLabel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          rule.ruleAction.name,
+          rule.ruleAction.value,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: style,
@@ -257,17 +262,32 @@ class RuleStatusItem extends StatelessWidget {
 
 enum _RuleField { content, target, exit }
 
-typedef _Target = ({String name, bool exit});
+typedef OutboundPick = ({String name, bool exit});
 
-const _Target _newExit = (name: '', exit: true);
+const OutboundPick _newExit = (name: '', exit: true);
 
 class RuleForm extends StatefulWidget {
   final Rule? rule;
 
   /// The custom exits other added rules already go to.
   final Iterable<String> exits;
+  final List<String> meshOutbounds;
 
-  const RuleForm({super.key, this.rule, this.exits = const []});
+  /// Picks the target from what the profile has, in place of [exits] and
+  /// [meshOutbounds]; no new exit can be named then.
+  final Future<OutboundPick?> Function(
+    BuildContext context,
+    OutboundPick current,
+  )?
+  pickTarget;
+
+  const RuleForm({
+    super.key,
+    this.rule,
+    this.exits = const [],
+    this.meshOutbounds = const [],
+    this.pickTarget,
+  });
 
   @override
   State<RuleForm> createState() => _RuleFormState();
@@ -275,7 +295,7 @@ class RuleForm extends StatefulWidget {
 
 class _RuleFormState extends State<RuleForm> {
   late RuleAction _ruleAction;
-  late _Target _target;
+  late OutboundPick _target;
   late final TextEditingController _contentController;
   final _exitController = TextEditingController();
   late bool _noResolve;
@@ -367,13 +387,69 @@ class _RuleFormState extends State<RuleForm> {
     );
   }
 
-  String _targetLabel(_Target target) =>
+  String _targetLabel(OutboundPick target) =>
       target == _newExit ? context.appLocalizations.customExit : target.name;
 
-  void _handleTarget(_Target target) {
+  void _handleTarget(OutboundPick target) {
     setState(() {
       _target = target;
     });
+  }
+
+  Future<void> _handlePickTarget(
+    Future<OutboundPick?> Function(BuildContext, OutboundPick) pick,
+  ) async {
+    final target = await pick(context, _target);
+    if (target != null && mounted) {
+      _handleTarget(target);
+    }
+  }
+
+  Widget _buildTargetRow() {
+    final appLocalizations = context.appLocalizations;
+    if (widget.pickTarget case final pick?) {
+      return FormRow(
+        title: appLocalizations.splitStrategy,
+        onPressed: () => _handlePickTarget(pick),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: TooltipLabel(
+                _target.name,
+                style: context.listValueStyle,
+                maxLines: 1,
+              ),
+            ),
+            const GlyphIcon(AppGlyphs.chevronForward),
+          ],
+        ),
+      );
+    }
+    final basic = [
+      for (final name in {
+        ...RuleTarget.ruleTargetNames,
+        ...widget.meshOutbounds,
+        if (!_target.exit && _target.name == tailscaleOutbound) _target.name,
+      })
+        (name: name, exit: false),
+    ];
+    final exits = [
+      for (final name in {
+        ...widget.exits,
+        if (_target.exit && _target != _newExit) _target.name,
+      })
+        (name: name, exit: true),
+    ];
+    final targets = [...basic, ...exits, _newExit];
+    return ListItem<OutboundPick>.options(
+      title: Text(appLocalizations.splitStrategy),
+      options: [if (!targets.contains(_target)) _target, ...targets],
+      value: _target,
+      textBuilder: _targetLabel,
+      sectionStarts: {?exits.firstOrNull, _newExit},
+      onChanged: _handleTarget,
+    );
   }
 
   Widget _buildSwitchRow({
@@ -392,17 +468,6 @@ class _RuleFormState extends State<RuleForm> {
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
     final issue = _attempted ? _issue() : null;
-    final basic = [
-      for (final name in RuleTarget.ruleTargetNames) (name: name, exit: false),
-    ];
-    final exits = [
-      for (final name in {
-        ...widget.exits,
-        if (_target.exit && _target != _newExit) _target.name,
-      })
-        (name: name, exit: true),
-    ];
-    final targets = [...basic, ...exits, _newExit];
     return FormPage(
       title: widget.rule != null
           ? appLocalizations.editRule
@@ -440,14 +505,7 @@ class _RuleFormState extends State<RuleForm> {
                 onFieldSubmitted: (_) => _handleSubmit(),
               ),
             ),
-            ListItem<_Target>.options(
-              title: Text(appLocalizations.splitStrategy),
-              options: [if (!targets.contains(_target)) _target, ...targets],
-              value: _target,
-              textBuilder: _targetLabel,
-              sectionStarts: {?exits.firstOrNull, _newExit},
-              onChanged: _handleTarget,
-            ),
+            _buildTargetRow(),
             if (_target == _newExit)
               FormRow(
                 title: appLocalizations.name,

@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:code_forge/code_forge.dart';
+import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/pages/editor.dart';
 import 'package:fl_clash/providers/app.dart';
+import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
-import 'package:fl_clash/ui/nested_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -16,6 +17,8 @@ import 'package:prism_ui/prism_ui.dart';
 import '../helpers/glyph_finders.dart';
 import '../helpers/test_app.dart';
 import '../plugins/code_forge/support.dart';
+
+const _desktop = TargetPlatformVariant({TargetPlatform.linux});
 
 void main() {
   setUpAll(initEditorNative);
@@ -32,7 +35,7 @@ void main() {
         child: EditorPage(
           title: 'Editor',
           load: () async => CodeForgeDocument.fromText(await content.future),
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
         ),
       ),
     );
@@ -62,7 +65,7 @@ void main() {
         child: EditorPage(
           title: 'Editor',
           load: () => CodeForgeDocument.fromText(document),
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
         ),
       ),
     );
@@ -106,7 +109,7 @@ void main() {
                 loads++;
                 return CodeForgeDocument.fromText('mode: rule');
               },
-              onSave: (_, _, _) {},
+              onSave: (_, _) => null,
             );
           },
         ),
@@ -129,6 +132,7 @@ void main() {
     expect(find.byType(CodeForge), findsNothing);
     expect(find.byType(ActivityIndicator), findsOneWidget);
 
+    await tester.pump(minimumLoadingDuration);
     await settle(tester, 12);
     expect(find.byType(CodeForge), findsOneWidget);
     expect(find.byType(ActivityIndicator), findsNothing);
@@ -182,7 +186,7 @@ void main() {
           EditorPage(
             title: 'Preview',
             content: [for (var i = 0; i < 400; i++) 'key$i: $i'].join('\n'),
-            onSave: readOnly ? null : (_, _, _) {},
+            onSave: readOnly ? null : (_, _) => null,
           ),
         ),
       );
@@ -270,7 +274,7 @@ void main() {
           title: 'Editor',
           content: loaded ? null : crlf,
           load: loaded ? () => openEditorFile(file.path) : null,
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
           onPop: (_, _, _) async {
             confirms++;
             return true;
@@ -317,7 +321,7 @@ void main() {
           title: 'Editor',
           content: '',
           language: language,
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
         ),
       ),
     );
@@ -343,7 +347,7 @@ void main() {
         child: EditorPage(
           title: 'Editor',
           content: 'mode: rule',
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
         ),
       ),
     );
@@ -367,7 +371,94 @@ void main() {
     expect(await canSaveAfter(6, 12, 'rule'), isFalse);
   });
 
-  testWidgets('an edit handed to the page opens to save, and undoes', (
+  for (final outcome in [
+    'keeps newer text',
+    'applies the preset',
+    'keeps composition',
+    'keeps a later composition',
+  ]) {
+    testWidgets('back during a pending preset edit $outcome', (tester) async {
+      const source = 'mode: rule';
+      final edited = source + '\n# alpha' * 17000;
+      var started = false;
+      String? received;
+      await tester.pumpWidget(
+        TestApp(
+          overrides: [
+            viewSizeProvider.overrideWithBuild(
+              (_, _) => const Size(1200, 1000),
+            ),
+          ],
+          child: const SizedBox.shrink(),
+        ),
+      );
+      unawaited(
+        globalState.navigatorKey.currentState!.push(
+          CardPageRoute<void>(
+            builder: (_) => EditorPage(
+              title: 'Editor',
+              content: source,
+              edit: (text) {
+                started = true;
+                return edited;
+              },
+              onSave: (_, _) => null,
+              onPop: (_, _, content) async {
+                received = await content.readText();
+                return false;
+              },
+            ),
+          ),
+        ),
+      );
+      for (var i = 0; i < 30 && !started; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(started, isTrue);
+      final controller = tester
+          .state<EditorViewState>(find.byType(EditorView))
+          .controller!;
+      expect(controller.text, source);
+      var expected = edited;
+      if (outcome == 'keeps newer text') {
+        expected = 'mode: rules';
+        controller.replaceRange(source.length, source.length, 's');
+      } else if (outcome == 'keeps a later composition') {
+        expected = 'mode: 你';
+        await tester.pump(minimumLoadingDuration);
+        await tester.pump();
+        await replaceRuleDuringEdit(tester, controller);
+      } else if (outcome == 'keeps composition') {
+        expected = 'mode: rules';
+        await tester.pump(minimumLoadingDuration);
+        await tester.pump();
+        await composeDuringEdit(
+          tester,
+          controller,
+          offset: source.length,
+          text: 's',
+        );
+        expect(
+          controller.text == 'mode: rules',
+          isTrue,
+          reason: 'preset lost composition',
+        );
+        expect(controller.undoController!.undo(), isTrue);
+        expect(controller.text, source);
+        expect(controller.undoController!.redo(), isTrue);
+      }
+      await tester.binding.handlePopRoute();
+      for (var i = 0; i < 50 && received == null; i++) {
+        await settle(tester, 1);
+      }
+      expect(received == expected, isTrue);
+      if (outcome == 'keeps a later composition') return;
+      expect(controller.undoController!.undo(), isTrue);
+      expect(controller.text, source);
+    });
+  }
+
+  testWidgets('an edit handed to a pushed page opens to save, and undoes', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -375,15 +466,24 @@ void main() {
         overrides: [
           viewSizeProvider.overrideWithBuild((_, _) => const Size(1200, 1000)),
         ],
-        child: EditorPage(
-          title: 'Editor',
-          content: 'mode: rule',
-          edit: (text) => '$text\nipv6: true',
-          onSave: (_, _, _) {},
+        child: const SizedBox.shrink(),
+      ),
+    );
+    unawaited(
+      globalState.navigatorKey.currentState!.push(
+        CardPageRoute<void>(
+          builder: (_) => EditorPage(
+            title: 'Editor',
+            content: 'mode: rule',
+            edit: (text) => '$text\nipv6: true',
+            onSave: (_, _) => null,
+          ),
         ),
       ),
     );
-    await settle(tester);
+    await settle(tester, 12);
+    await tester.pump(minimumLoadingDuration);
+    await settle(tester, 12);
     final controller = tester
         .widget<CodeForge>(find.byType(CodeForge))
         .controller;
@@ -417,7 +517,7 @@ void main() {
         child: EditorPage(
           title: 'Editor',
           content: 'mode: rule',
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
         ),
       ),
     );
@@ -440,11 +540,53 @@ void main() {
 
     expect(controller.text, 'mode: g');
     expect(find.byType(PopupMenu), findsNothing);
+  }, variant: _desktop);
+
+  testWidgets('select all by touch closes the menu and opens another', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      TestApp(
+        overrides: [
+          viewSizeProvider.overrideWithBuild((_, _) => const Size(1200, 1000)),
+        ],
+        child: EditorPage(
+          title: 'Editor',
+          content: 'mode: rule',
+          onSave: (_, _) => null,
+        ),
+      ),
+    );
+    await settle(tester);
+    final controller = tester
+        .widget<CodeForge>(find.byType(CodeForge))
+        .controller;
+    controller.focusNode!.requestFocus();
+    controller.selection = const TextSelection(baseOffset: 6, extentOffset: 10);
+    await settle(tester, 2);
+    await tester.tapAt(
+      tester.getCenter(find.byType(CodeForge)),
+      buttons: kSecondaryButton,
+    );
+    await settle(tester, 8);
+    final selectAll = find.text(currentAppLocalizations.selectAll);
+    final first = ModalRoute.of(tester.element(selectAll))!;
+
+    await tester.tap(selectAll);
+    await settle(tester, 12);
+
+    expect(controller.selection.start, 0);
+    expect(controller.selection.end, controller.length);
+    expect(first.isActive, isFalse);
+    expect(selectAll, findsNothing);
+    final copy = find.text(currentAppLocalizations.copy);
+    final next = ModalRoute.of(tester.element(copy))! as EditMenuRoute;
+    expect(next.follows, isTrue);
   });
 
   Future<(CodeForgeController, List<String>)> pushSaving(
     WidgetTester tester, {
-    FutureOr<void> Function(BuildContext context)? save,
+    FutureOr<void> Function()? save,
   }) async {
     late BuildContext home;
     await tester.pumpWidget(
@@ -467,17 +609,16 @@ void main() {
         EditorPage(
           title: 'Editor',
           content: 'mode: rule',
-          onSave: (context, _, content) async {
-            final FutureOr<void> Function(BuildContext) finish =
-                save ?? (context) => Navigator.of(context).pop();
+          onSave: (_, content) async {
             saved.add(await content.readText());
-            if (context.mounted) {
-              await finish(context);
-            }
+            if (save == null) return const EditorSaved();
+            await save();
+            return null;
           },
         ),
       ),
     );
+    await tester.pump(minimumLoadingDuration);
     await settle(tester, 12);
     final controller = tester
         .widget<CodeForge>(find.byType(CodeForge))
@@ -502,7 +643,7 @@ void main() {
       .onPressed;
 
   testWidgets('a held save shortcut saves once', (tester) async {
-    final (controller, saved) = await pushSaving(tester, save: (_) {});
+    final (controller, saved) = await pushSaving(tester, save: () {});
     controller.replaceRange(10, 10, 's');
     await settle(tester, 2);
 
@@ -516,7 +657,7 @@ void main() {
     final saving = Completer<void>();
     final (controller, saved) = await pushSaving(
       tester,
-      save: (_) => saving.future,
+      save: () => saving.future,
     );
     controller.replaceRange(10, 10, 's');
     await settle(tester, 2);
@@ -536,7 +677,32 @@ void main() {
     saving.complete();
     await settle(tester, 2);
     expect(saveButton(tester), isNotNull);
-  });
+  }, variant: _desktop);
+
+  testWidgets('saving stops input before the next frame', (tester) async {
+    final pending = Completer<void>();
+    final (controller, saved) = await pushSaving(
+      tester,
+      save: () => pending.future,
+    );
+    controller.replaceRange(10, 10, 's');
+    await tester.pump();
+    await pressSaveShortcut(tester);
+    await sendDeltas(tester, [
+      textDelta('mode: rules', '!', 11, 11),
+    ], pump: false);
+    expect(controller.text, 'mode: rules');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(controller.text, 'mode: rules');
+    await settle(tester, 2);
+    expect(saved, ['mode: rules']);
+    pending.complete();
+    await settle(tester, 2);
+    expect(controller.undoController!.undo(), isTrue);
+    expect(controller.text, 'mode: rule');
+  }, variant: _desktop);
 
   testWidgets('a name changed while the content loads can be saved', (
     tester,
@@ -551,7 +717,7 @@ void main() {
           title: 'Editor',
           titleEditable: true,
           load: () async => CodeForgeDocument.fromText(await content.future),
-          onSave: (_, _, _) {},
+          onSave: (_, _) => null,
         ),
       ),
     );
@@ -580,7 +746,7 @@ void main() {
     await settle(tester, 12);
 
     expect(find.byType(PopupMenu), findsNothing);
-  });
+  }, variant: _desktop);
 
   testWidgets('saving takes in the word still being composed', (tester) async {
     final (controller, saved) = await pushSaving(tester);
@@ -646,7 +812,7 @@ void main() {
 
     expect(saved, ['mode: rules']);
     expect(find.byType(EditorPage), findsNothing);
-  });
+  }, variant: _desktop);
 
   testWidgets('the YAML editor completes Clash keys with their separator', (
     tester,

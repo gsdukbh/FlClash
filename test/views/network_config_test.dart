@@ -103,6 +103,58 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('the saved TUN switch stays on after a failure', (tester) async {
+    container
+        .read(patchClashConfigProvider.notifier)
+        .update((state) => state.copyWith.tun(enable: true));
+    await pumpItem(tester, const TUNItem());
+    container.read(tunAuthorizationStateProvider.notifier).value =
+        const TunDisabled();
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+  });
+
+  testWidgets('VPN addresses validate and preserve the disabled IPv6 address', (
+    tester,
+  ) async {
+    await pumpItem(tester, const VpnSections());
+    final l = currentAppLocalizations;
+    expect(find.textContaining(l.vpnAddressHint), findsOneWidget);
+    final v4 = find.text(l.vpnAddress('IPv4'));
+    final v6 = find.text(l.vpnAddress('IPv6'));
+    Future<void> submit(String value) async {
+      await tester.enterText(find.byType(TextField), value);
+      await tester.tap(find.text(l.submit));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(v6, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.byType(InputDialog), findsNothing);
+    await tester.tap(v4);
+    await tester.pumpAndSettle();
+    await submit('bad');
+    expect(find.text(l.invalidVpnAddress('IPv4')), findsOneWidget);
+    await submit('10.0.0.2/30');
+    expect(find.text(l.vpnAddressSpace4), findsOneWidget);
+    expect(container.read(vpnSettingProvider).inet4Address, '');
+    await submit('10.1.2.1/24');
+    expect(container.read(vpnSettingProvider).inet4Address, '10.1.2.1/24');
+    await tester.tap(find.text('IPv6'));
+    await tester.pumpAndSettle();
+    await tester.tap(v6);
+    await tester.pumpAndSettle();
+    await submit('fd12::1/64');
+    await tester.tap(find.text('IPv6'));
+    await tester.pumpAndSettle();
+    expect(container.read(vpnSettingProvider).inet6Address, 'fd12::1/64');
+    await tester.tap(v4);
+    await tester.pumpAndSettle();
+    await submit('');
+    expect(container.read(vpnSettingProvider).inet4Address, '');
+  });
+
   group('toggles write to their own setting', () {
     for (final testCase in _toggleCases) {
       testWidgets('${testCase.name} flips both ways', (tester) async {
@@ -122,19 +174,6 @@ void main() {
   });
 
   group('option pickers', () {
-    testWidgets('the stack picker writes the chosen tun stack', (tester) async {
-      await pumpItem(tester, const TunStackItem());
-      final initial = container.read(patchClashConfigProvider).tun.stack;
-      final target = TunStack.values.firstWhere((item) => item != initial);
-
-      await tester.tap(find.byType(ListRow).first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(target.name).last);
-      await tester.pumpAndSettle();
-
-      expect(container.read(patchClashConfigProvider).tun.stack, target);
-    });
-
     testWidgets('the interface name mode picker writes the chosen mode', (
       tester,
     ) async {
@@ -184,6 +223,19 @@ void main() {
     expect(container.read(networkSettingProvider).bypassDomain, ['localhost']);
   });
 
+  testWidgets('the keyboard neither corrects nor learns the interface name', (
+    tester,
+  ) async {
+    await pumpItem(tester, const InterfaceNameItem());
+
+    await tester.tap(find.text(currentAppLocalizations.interfaceName));
+    await tester.pumpAndSettle();
+
+    final input = tester.widget<EditableText>(find.byType(EditableText));
+    expect(input.autocorrect, isFalse);
+    expect(input.enableIMEPersonalizedLearning, isFalse);
+  });
+
   group('network options items', () {
     List<Type> types({
       required bool isDesktop,
@@ -214,15 +266,11 @@ void main() {
   });
 
   group('tun settings', () {
-    List<Widget> items({bool isMipsStack = true}) =>
-        tunItems(isMipsStack: isMipsStack);
-
     test('Android sets the routes its VPN service starts with', () {
-      final types = items().map((item) => item.runtimeType);
+      final types = tunItems().map((item) => item.runtimeType);
       expect(types, contains(BypassPrivateRouteItem));
       expect(types, contains(RouteAddressItem));
-      expect(items(), hasLength(5));
-      expect(items(isMipsStack: false), hasLength(4));
+      expect(tunItems(), hasLength(5));
     });
 
     Widget desktopSection({bool isWindows = false}) =>
@@ -287,7 +335,7 @@ void main() {
     testWidgets('a number shows the core default and resets to it', (
       tester,
     ) async {
-      await pumpItem(tester, items().first);
+      await pumpItem(tester, tunItems().first);
       final l = currentAppLocalizations;
       expect(find.text('9000'), findsOneWidget);
 
@@ -303,6 +351,40 @@ void main() {
       await tester.tap(find.text(l.reset));
       await tester.pumpAndSettle();
       expect(container.read(patchClashConfigProvider).tun.mtu, 9000);
+    });
+
+    testWidgets('only what Concord runs is offered before the Core reports, '
+        'and a Core without the TUN congestion controls hides them', (
+      tester,
+    ) async {
+      Future<void> openCongestion() async {
+        await pumpItem(tester, tunItems()[1]);
+        await tester.tap(
+          find.text(currentAppLocalizations.congestionController),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await openCongestion();
+      expect(find.text('bbr'), findsOneWidget);
+      expect(find.text('bbr3'), findsNothing);
+
+      container
+          .read(coreCapabilitiesStateProvider.notifier)
+          .value = const CoreCapabilities(
+        implementation: 'concord',
+        version: '0.1.0',
+        proxyTypes: {'ss'},
+        transports: {'ws'},
+        ruleTypes: {'MATCH'},
+      );
+      await tester.tapAt(Offset.zero);
+      await tester.pumpAndSettle();
+      await openCongestion();
+
+      expect(find.text('reno'), findsOneWidget);
+      expect(find.text('bbr'), findsNothing);
+      expect(find.text('bbr3'), findsNothing);
     });
 
     test('keep-alive rows stay off Android and the mark is Linux only', () {

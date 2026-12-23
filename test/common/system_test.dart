@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/desktop/privilege.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -96,8 +97,7 @@ void main() {
 
   setUp(() {
     processes = _FakeProcesses();
-    system.runProcess = processes.run;
-    MacOS().runProcess = processes.run;
+    runProcess = processes.run;
     linuxElevation.run = processes.run;
     linuxElevation.runWithInput = processes.runWithInput;
     linuxElevation.askPassword = () async => password;
@@ -105,19 +105,18 @@ void main() {
   });
 
   tearDown(() {
-    system.runProcess = Process.run;
-    MacOS().runProcess = Process.run;
+    runProcess = Process.run;
     linuxElevation.run = Process.run;
   });
 
   group('statArguments', () {
     test('selects the BSD format on macOS and the GNU one elsewhere', () {
-      expect(System.statArguments('/a/core', isMacOS: true), [
+      expect(CorePrivilege.statArguments('/a/core', isMacOS: true), [
         '-f',
         '%Su:%Sg %Sp',
         '/a/core',
       ]);
-      expect(System.statArguments('/a/core', isMacOS: false), [
+      expect(CorePrivilege.statArguments('/a/core', isMacOS: false), [
         '-c',
         '%U:%G %A',
         '/a/core',
@@ -127,7 +126,7 @@ void main() {
     test('passes a path containing spaces through untouched', () {
       const path = '/Users/a b/FlClash.app/Contents/MacOS/FlClashCore';
       for (final isMacOS in [true, false]) {
-        final arguments = System.statArguments(path, isMacOS: isMacOS);
+        final arguments = CorePrivilege.statArguments(path, isMacOS: isMacOS);
         expect(arguments.last, path);
         expect(arguments.last, isNot(contains(r'\')));
       }
@@ -205,14 +204,14 @@ void main() {
   group('isPrivilegedStatOutput', () {
     test('accepts a root-owned setuid binary closed to others', () {
       expect(
-        System.isPrivilegedStatOutput(
+        CorePrivilege.isPrivilegedStatOutput(
           'root:admin -rwsr-x---\n',
           ownerPrefix: 'root:admin',
         ),
         isTrue,
       );
       expect(
-        System.isPrivilegedStatOutput(
+        CorePrivilege.isPrivilegedStatOutput(
           'root:alice -rws------+',
           ownerPrefix: 'root:',
         ),
@@ -228,7 +227,7 @@ void main() {
         '-rwsr-x--t',
       ]) {
         expect(
-          System.isPrivilegedStatOutput(
+          CorePrivilege.isPrivilegedStatOutput(
             'root:admin $mode',
             ownerPrefix: 'root:admin',
           ),
@@ -240,7 +239,7 @@ void main() {
 
     test('rejects a root-owned binary without the setuid bit', () {
       expect(
-        System.isPrivilegedStatOutput(
+        CorePrivilege.isPrivilegedStatOutput(
           'root:admin -rwxr-xr-x',
           ownerPrefix: 'root:admin',
         ),
@@ -250,7 +249,7 @@ void main() {
 
     test('rejects a setuid binary owned by somebody else', () {
       expect(
-        System.isPrivilegedStatOutput(
+        CorePrivilege.isPrivilegedStatOutput(
           'alice:staff -rwsr-sr-x',
           ownerPrefix: 'root:admin',
         ),
@@ -260,7 +259,7 @@ void main() {
 
     test('rejects the empty output stat leaves for a missing file', () {
       expect(
-        System.isPrivilegedStatOutput('', ownerPrefix: 'root:admin'),
+        CorePrivilege.isPrivilegedStatOutput('', ownerPrefix: 'root:admin'),
         isFalse,
       );
     });
@@ -272,7 +271,7 @@ void main() {
       test('stats the core path verbatim', () async {
         processes.stub('stat', 'root:admin -rwsr-x---');
 
-        expect(await system.checkIsAdmin(), isTrue);
+        expect(await corePrivilege.checkIsAdmin(), isTrue);
         expect(processes.argumentsFor('stat').last, appPath.corePath);
       });
 
@@ -281,20 +280,20 @@ void main() {
         () async {
           processes.stub('stat', 'root:admin -rwsr-sr-x');
 
-          expect(await system.checkIsAdmin(), isFalse);
+          expect(await corePrivilege.checkIsAdmin(), isFalse);
         },
       );
 
       test('reports a core that is not setuid root', () async {
         processes.stub('stat', 'alice:staff -rwxr-xr-x');
 
-        expect(await system.checkIsAdmin(), isFalse);
+        expect(await corePrivilege.checkIsAdmin(), isFalse);
       });
 
       test('reports a core stat could not find', () async {
         processes.stub('stat', '');
 
-        expect(await system.checkIsAdmin(), isFalse);
+        expect(await corePrivilege.checkIsAdmin(), isFalse);
       });
     },
     skip: system.hasHelperService
@@ -305,27 +304,41 @@ void main() {
   group('elevation shells', () {
     test('macOS hands the Core to the admin group and nobody else', () {
       expect(
-        System.macOSElevationShell('/Apps/Fl Clash/core'),
-        "chown root:admin '/Apps/Fl Clash/core' && "
+        CorePrivilege.macOSElevationShell('/Apps/Fl Clash/core'),
+        "[ -f '/Apps/Fl Clash/core' ] && [ ! -L '/Apps/Fl Clash/core' ] && "
+        "chown -h root:admin '/Apps/Fl Clash/core' && "
         "chmod 4750 '/Apps/Fl Clash/core'",
       );
     });
 
+    test('macOS escapes backslashes and quotes for AppleScript', () {
+      final command = CorePrivilege.appleScriptElevationCommand(
+        '/Apps/Fl "Clash" \'RS\'/core',
+      );
+
+      expect(command, contains(r'\"Clash\"'));
+      expect(command, contains(r"'\\''RS'\\''"));
+    });
+
     test('Linux hands the Core to the requesting user\'s group', () {
-      final shell = System.linuxElevationShell('/opt/FlClash/FlClashCore');
+      final shell = CorePrivilege.linuxElevationShell(
+        '/opt/FlClash/FlClashCore',
+      );
 
       expect(
         shell,
         startsWith(r'group=$(id -g "${PKEXEC_UID:-$SUDO_UID}") && '),
       );
-      expect(shell, contains(r'chown "root:$group" '));
+      expect(shell, contains("[ -f '/opt/FlClash/FlClashCore' ]"));
+      expect(shell, contains("[ ! -L '/opt/FlClash/FlClashCore' ]"));
+      expect(shell, contains(r'chown -h "root:$group" '));
       expect(shell, endsWith("chmod 4750 '/opt/FlClash/FlClashCore'"));
     });
 
     test('neither leaves execute to others', () {
       for (final shell in [
-        System.macOSElevationShell('/core'),
-        System.linuxElevationShell('/core'),
+        CorePrivilege.macOSElevationShell('/core'),
+        CorePrivilege.linuxElevationShell('/core'),
       ]) {
         expect(shell, isNot(contains('+sx')));
         expect(shell, contains('chmod 4750'));
@@ -337,21 +350,116 @@ void main() {
     test('refuses an account outside the admin group', () async {
       processes.stub('id', 'alice staff everyone');
 
-      expect(await system.authorizeCore(), AuthorizeCode.error);
+      expect(await corePrivilege.authorizeCore(), AuthorizeCode.error);
       expect(processes.ran('osascript'), isFalse);
     });
 
     test('elevates the Core for an admin account', () async {
       processes.stub('id', 'alice staff admin');
 
-      expect(await system.authorizeCore(), AuthorizeCode.success);
+      expect(await corePrivilege.authorizeCore(), AuthorizeCode.success);
       expect(processes.argumentsFor('osascript').last, contains('chmod 4750'));
     });
   }, skip: system.isMacOS ? false : 'macOS only');
 
+  group('Windows isCurrentHelperCommand', () {
+    const copy =
+        r'C:\Program Files\FlClashHelperService\FlClashHelperService.exe';
+    const sid = 'S-1-5-21-1004336348-1177238915-682003330-1001';
+
+    test('accepts the registration the Helper install writes', () {
+      expect(
+        System.isCurrentHelperCommand('"$copy" --owner-sid $sid', copy),
+        isTrue,
+      );
+      expect(
+        System.isCurrentHelperCommand(
+          r'"c:\program files\flclashhelperservice\FlClashHelperService.exe" '
+          '--owner-sid $sid',
+          copy,
+        ),
+        isTrue,
+      );
+      expect(
+        System.isCurrentHelperCommand(
+          r'C:\Apps\FlClashHelperService\FlClashHelperService.exe '
+              '--owner-sid $sid',
+          r'C:\Apps\FlClashHelperService\FlClashHelperService.exe',
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects one an older Helper left in the app folder', () {
+      expect(
+        System.isCurrentHelperCommand(
+          r'"C:\Program Files\FlClash\FlClashHelperService.exe"',
+          copy,
+        ),
+        isFalse,
+      );
+      expect(
+        System.isCurrentHelperCommand(
+          r'"C:\Program Files\FlClash\FlClashHelperService.exe" '
+          '--owner-sid $sid',
+          copy,
+        ),
+        isFalse,
+      );
+    });
+
+    test('rejects the copy registered without an owner', () {
+      expect(System.isCurrentHelperCommand('"$copy"', copy), isFalse);
+      expect(
+        System.isCurrentHelperCommand('"$copy" --owner-sid', copy),
+        isFalse,
+      );
+      expect(
+        System.isCurrentHelperCommand('"$copy" --owner-pid 4242', copy),
+        isFalse,
+      );
+    });
+  });
+
+  group('Windows windowsHelperRegistered', () {
+    const copy =
+        r'C:\Program Files\FlClashHelperService\FlClashHelperService.exe';
+    const sid = 'S-1-5-21-1004336348-1177238915-682003330-1001';
+    bool registered(String? imagePath, {String? helperCopy = copy}) =>
+        System.windowsHelperRegistered(
+          dword: (value) => value == 'Start' ? 2 : null,
+          string: (value) => value == 'ImagePath' ? imagePath : null,
+          helperCopy: helperCopy,
+        );
+
+    test('counts a service an older Helper left as not installed', () {
+      expect(registered('"$copy" --owner-sid $sid'), isTrue);
+      expect(registered(r'"C:\w\FlClash\FlClashHelperService.exe"'), isFalse);
+      expect(registered('"$copy"'), isFalse);
+    });
+
+    test('keeps a service whose command line it cannot read', () {
+      expect(registered(null), isTrue);
+      expect(registered('"$copy"', helperCopy: null), isTrue);
+    });
+  });
+
   group('Windows installArguments', () {
     test('names this process as the account the Helper serves', () {
       expect(Windows.installArguments(4242), 'install --owner-pid 4242');
+    });
+  });
+
+  group('Windows helperInstallResultOf', () {
+    test('maps launch failure, insecure directory, and running codes', () {
+      expect(Windows.helperInstallResultOf(null), HelperInstallResult.failed);
+      expect(
+        Windows.helperInstallResultOf(helperInsecureInstallDirExitCode),
+        HelperInstallResult.insecureInstallDir,
+      );
+      expect(Windows.helperInstallResultOf(0), HelperInstallResult.launched);
+      expect(Windows.helperInstallResultOf(259), HelperInstallResult.launched);
+      expect(Windows.helperInstallResultOf(1), HelperInstallResult.failed);
     });
   });
 

@@ -1,14 +1,15 @@
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/common.dart';
-import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart' show NumberFormat;
-import 'package:flutter/widgets.dart';
 
 /// Pinned to English so every locale reads K and M, never 万 or тыс.
 final _compactFormat = NumberFormat.compact(locale: 'en');
 
 extension NumExt on num {
   String get compact => _compactFormat.format(this);
+
+  /// Rounded to the nearest whole percent, not truncated.
+  String get percentText => '${(this * 100).round()}%';
 
   String fixed({int decimals = 2}) {
     String formatted = toStringAsFixed(decimals);
@@ -47,21 +48,5 @@ extension NumExt on num {
       value: size.toStringAsFixed(0),
       unit: ' ${units[unitIndex].name}',
     );
-  }
-}
-
-extension DoubleExt on double {
-  bool moreOrEqual(double value) {
-    return this > value || (value - this).abs() < precisionErrorTolerance;
-  }
-}
-
-extension OffsetExt on Offset {
-  double getCrossAxisOffset(Axis direction) {
-    return direction == Axis.vertical ? dx : dy;
-  }
-
-  double getMainAxisOffset(Axis direction) {
-    return direction == Axis.vertical ? dy : dx;
   }
 }

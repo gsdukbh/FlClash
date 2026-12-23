@@ -1,11 +1,17 @@
 import 'dart:async';
 
-import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
-import 'package:fl_clash/widgets/widgets.dart';
+import 'package:fl_clash/ui/ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import 'app_localizations.dart';
+import 'context.dart';
+import 'input_limits.dart';
+import 'print.dart';
+import 'string.dart';
 
 class Dialogs {
   Dialogs._();
@@ -49,6 +55,7 @@ class Dialogs {
     String? cancelText,
     bool? dismissible,
     bool destructive = false,
+    bool autofocusConfirm = false,
   }) {
     return _showMessage(
       message: message,
@@ -58,6 +65,7 @@ class Dialogs {
       cancelText: cancelText,
       dismissible: dismissible,
       destructive: destructive,
+      autofocusConfirm: autofocusConfirm,
       cancelable: true,
     );
   }
@@ -94,6 +102,7 @@ class Dialogs {
     String? cancelText,
     bool? dismissible,
     bool destructive = false,
+    bool autofocusConfirm = false,
   }) async {
     return showCommonDialog<bool>(
       context: context,
@@ -101,6 +110,7 @@ class Dialogs {
       child: Builder(
         builder: (context) {
           final appLocalizations = context.appLocalizations;
+          final confirm = Text(confirmText ?? appLocalizations.confirm);
           return AlertDialog(
             title: title ?? appLocalizations.tip,
             destructive: destructive,
@@ -116,7 +126,10 @@ class Dialogs {
                 onPressed: () {
                   Navigator.of(context).pop(true);
                 },
-                child: Text(confirmText ?? appLocalizations.confirm),
+                child:
+                    autofocusConfirm && RemoteFocusAdapter.isEnabledOf(context)
+                    ? _RemoteAutofocus(child: confirm)
+                    : confirm,
               ),
             ],
             child: SelectableText.rich(
@@ -181,6 +194,7 @@ class Dialogs {
         title: title,
         value: value,
         labelText: appLocalizations.url,
+        keyboardType: TextInputType.url,
         inputFormatters: TextInputLimits.limit(TextInputLimits.url),
         validator: (value) {
           if (value == null || value.isEmpty) {
@@ -237,6 +251,11 @@ class Dialogs {
     BannerHost.maybeOf(context)?.show(text, level: level, onTap: onTap);
   }
 
+  Future<void> copy(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    showBanner(currentAppLocalizations.copySuccess);
+  }
+
   void showFailures(List<UpdatingMessage> failures) {
     final appLocalizations = currentAppLocalizations;
     switch (failures) {
@@ -282,6 +301,30 @@ class Dialogs {
   }
 }
 
+// TextButton takes no autofocus; the node above its label is the button's own.
+class _RemoteAutofocus extends StatefulWidget {
+  final Widget child;
+
+  const _RemoteAutofocus({required this.child});
+
+  @override
+  State<_RemoteAutofocus> createState() => _RemoteAutofocusState();
+}
+
+class _RemoteAutofocusState extends State<_RemoteAutofocus> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Focus.of(context, createDependency: false).requestFocus();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class _FailureDetailsSheet extends StatelessWidget {
   final List<UpdatingMessage> failures;
 
@@ -297,11 +340,8 @@ class _FailureDetailsSheet extends StatelessWidget {
     return Scaffold(
       title: context.appLocalizations.errorDetails,
       body: SelectionArea(
-        child: PrismListView(
-          padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
-            top: context.sectionsTopPadding,
-            bottom: 20 + context.bottomInset,
-          ),
+        child: SectionsView.builder(
+          bottom: 20,
           itemCount: groups.length,
           itemBuilder: (_, index) {
             final MapEntry(key: message, value: labels) = groups[index];
@@ -319,6 +359,7 @@ class _FailureDetailsSheet extends StatelessWidget {
                   ),
               ],
               footer: message,
+              last: index == groups.length - 1,
             );
           },
         ),

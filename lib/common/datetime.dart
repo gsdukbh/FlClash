@@ -7,13 +7,6 @@ extension DateTimeExtension on DateTime {
     return isBefore(DateTime.now());
   }
 
-  bool isBeforeSecure(DateTime? dateTime) {
-    if (dateTime == null) {
-      return false;
-    }
-    return true;
-  }
-
   String getLastUpdateTimeDesc(BuildContext context, {bool compact = false}) {
     final appLocalizations = context.appLocalizations;
     if (year <= 1970) {
@@ -68,7 +61,7 @@ extension DateTimeExtension on DateTime {
   }
 
   String get showTime {
-    return toLocal().toString().substring(10, 19);
+    return toLocal().toString().substring(11, 19);
   }
 }
 

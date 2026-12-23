@@ -2,9 +2,9 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:prism_ui/color.dart';
 
-import 'app.dart';
 import 'clash_config.dart';
 import 'common.dart';
+import 'config.dart';
 import 'core.dart';
 import 'profile.dart';
 
@@ -32,15 +32,28 @@ abstract class TrayState with _$TrayState {
     required bool autoLaunch,
     required bool systemProxy,
     required bool tunEnable,
+    required bool tunActive,
     required bool isStart,
     @Default(false) bool suspended,
     required List<Group> groups,
-    required Map<String, String> selectedMap,
+    @Default({}) Map<String, String> selectedNames,
     required bool showTrayTitle,
     @Default(true) bool monochromeTrayIcon,
-    required bool safeMode,
+    required bool developerBuild,
     @Default({}) Map<HotAction, HotKeyAction> hotKeys,
   }) = _TrayState;
+}
+
+@freezed
+abstract class TrayDelays with _$TrayDelays {
+  const factory TrayDelays({
+    @Default({}) Map<String, String> urlOf,
+    @Default({}) Map<String, Map<String, int>> byUrl,
+  }) = _TrayDelays;
+
+  const TrayDelays._();
+
+  Map<String, int> of(String groupName) => byUrl[urlOf[groupName]] ?? const {};
 }
 
 @freezed
@@ -137,14 +150,6 @@ abstract class SystemProxySelectorState with _$SystemProxySelectorState {
 }
 
 @freezed
-abstract class CurrentProfileSelectorState with _$CurrentProfileSelectorState {
-  const factory CurrentProfileSelectorState({
-    required String label,
-    required Map<String, String> selectedMap,
-  }) = _CurrentProfileSelectorState;
-}
-
-@freezed
 abstract class DashboardState with _$DashboardState {
   const factory DashboardState({
     required List<DashboardWidget> dashboardWidgets,
@@ -163,72 +168,52 @@ abstract class SelectedProxyState with _$SelectedProxyState {
 @freezed
 abstract class SharedState with _$SharedState {
   const factory SharedState({
-    // Gson's JsonObject adapter rejects a JSON null, which would drop the sync.
-    @JsonKey(includeIfNull: false) SetupParams? setupParams,
     VpnOptions? vpnOptions,
     required String stopTip,
     required String startTip,
-    required String localNetworkTip,
     required String currentProfileName,
     required String stopText,
     required bool onlyStatisticsProxy,
     @Default(true) bool showStopAction,
+    @Default(false) bool mitm,
+
+    /// Where the controller listens, empty when it is closed, for Android's replay.
+    @Default('') String externalController,
+    @Default(false) bool externalControllerCors,
   }) = _SharedState;
 
   factory SharedState.fromJson(Map<String, Object?> json) =>
       _$SharedStateFromJson(json);
 }
 
-extension SharedStateExt on SharedState {
-  SharedState get needSyncSharedState => copyWith(setupParams: null);
-}
-
+/// Everything the profile build takes from the settings.
 @freezed
-abstract class ComputeGroupsState with _$ComputeGroupsState {
-  const factory ComputeGroupsState({
-    required ProxiesData proxiesData,
-    required ProxiesSortType sortType,
-    required DelayMap delayMap,
-    required Map<String, String> selectedMap,
-    required String defaultTestUrl,
-  }) = _ComputeGroupsState;
-}
-
-@freezed
-abstract class MakeRealProfileState with _$MakeRealProfileState {
-  const factory MakeRealProfileState({
-    required String profilesPath,
-    required int profileId,
-    required Map<String, dynamic> rawConfig,
-    required PatchClashConfig realPatchConfig,
-    @Default(ProfileOverrides()) ProfileOverrides overrides,
-    @Default(false) bool bypassPrivateRoute,
+abstract class ConfigInputs with _$ConfigInputs {
+  const factory ConfigInputs({
+    required PatchClashConfig patchConfig,
     required bool appendSystemDns,
-    String? defaultTunDnsMode,
-    required List<ProxyGroup> proxyGroups,
-    required List<Rule> rules,
-    required List<Rule> addedRules,
-    required String defaultUA,
-    @Default([]) List<String> authentication,
-    @Default({}) Map<String, dynamic> injectedProxyProviders,
-    @Default({}) Map<String, dynamic> injectedRuleProviders,
-    @Default({}) Map<String, String> exitTargets,
-
-    /// The profile's own outbounds when [rawConfig] does not carry them.
-    Set<String>? outboundNames,
-    String? defaultExitTarget,
-    @Default(false) bool safeMode,
-    @Default([]) List<MitmModuleSource> mitmModules,
-  }) = _MakeRealProfileState;
+    required bool bypassPrivateRoute,
+    required AuthenticationProps authentication,
+    required Tailscale tailscale,
+  }) = _ConfigInputs;
 }
 
-/// An enabled module as the profile build reads it.
+/// A module as the Core is handed it in `mitm.modules`, with what the profile
+/// build still does from its reading: map its [policies] to outbounds and
+/// route the TUN by its [network].
 @freezed
 abstract class MitmModuleSource with _$MitmModuleSource {
   const factory MitmModuleSource({
-    required String content,
+    required String name,
+    required String path,
+
+    /// What was read and agreed to, which the Core runs in place of the file;
+    /// without it the module is off and only its [path] keeps its attachments.
+    String? text,
     @Default({}) Map<String, String> arguments,
-    @Default({}) Map<String, String> resources,
+    @Default({}) Map<String, String> attachments,
+    @Default({}) Set<String> policies,
+    @Default({}) Map<String, Object?> network,
   }) = _MitmModuleSource;
 }
 
@@ -236,6 +221,14 @@ abstract class MitmModuleSource with _$MitmModuleSource {
 abstract class MigrationData with _$MigrationData {
   const factory MigrationData({
     Map<String, Object?>? configMap,
+    DatabaseSnapshot? snapshot,
+  }) = _MigrationData;
+}
+
+@freezed
+abstract class DatabaseSnapshot with _$DatabaseSnapshot {
+  const factory DatabaseSnapshot({
+    required bool complete,
     @Default([]) List<Rule> rules,
     @Default([]) List<Script> scripts,
     @Default([]) List<Profile> profiles,
@@ -245,7 +238,8 @@ abstract class MigrationData with _$MigrationData {
     @Default([]) List<CustomProxy> customProxies,
     @Default([]) List<ProxyDialer> proxyDialers,
     @Default([]) List<MitmModule> mitmModules,
-  }) = _MigrationData;
+    List<IconSet>? iconSets,
+  }) = _DatabaseSnapshot;
 }
 
 @freezed
@@ -259,6 +253,7 @@ abstract class SetupState with _$SetupState {
     required List<Rule> addedRules,
     required Script? script,
     required ProfileOverrides overrides,
+    @Default(false) bool trustInbounds,
     @Default([]) List<ClashProvider> clashProviders,
     @Default({}) Map<String, int> profileProviders,
     @Default([]) List<CustomProxy> appProxies,

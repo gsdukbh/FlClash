@@ -79,6 +79,16 @@ extension CodeForgeControllerEditing on CodeForgeController {
     }
   }
 
+  /// The selected text when it lies within one line, or null.
+  String? get selectedLineText {
+    final sel = selection;
+    if (sel.isCollapsed ||
+        getLineAtOffset(sel.start) != getLineAtOffset(sel.end)) {
+      return null;
+    }
+    return _documentSubstring(sel.start, sel.end);
+  }
+
   /// Copies the selection, or the caret's whole line when nothing is selected.
   Future<void> copy() async {
     final sel = selection;
@@ -212,6 +222,7 @@ extension CodeForgeControllerEditing on CodeForgeController {
   }
 
   void _replaceRange(int start, int end, String normalized, {String? deleted}) {
+    if (readOnly) return;
     if (_undoController?.isUndoRedoInProgress ?? false) return;
     _closeCompletion();
     _editRope(start, end, normalized, null, deleted: deleted);

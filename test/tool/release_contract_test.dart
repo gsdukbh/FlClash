@@ -33,7 +33,6 @@ Future<void> _writeRelease(String directory) async {
       arch: os == ReleaseOs.android
           ? ReleaseArch.universal
           : ReleaseArch.values.byName(row['arch'] as String),
-      line: ReleaseLine.dev,
       version: _version,
       channel: 'stable',
       commit: 'c' * 40,
@@ -117,6 +116,8 @@ void main() {
         'FlClash-0.9.5-android-amd64.apk',
         'FlClash-0.9.5-windows-amd64-setup.exe',
         'FlClash-0.9.5-windows-arm64-setup.exe',
+        'FlClash-0.9.5-macos-arm64.dmg',
+        'FlClash-0.9.5-macos-amd64.dmg',
       ]),
     );
   });
@@ -183,6 +184,21 @@ void main() {
           'FlClash-0.9.5-android-arm64.apk in FlClash-0.9.5-SHA256SUMS';
       expect(releaseContractFailures(Directory.current.path, temp.path), [
         failure,
+      ]);
+    });
+
+    test('catches an installer left from an earlier run that neither list '
+        'names', () async {
+      await _writeRelease(temp.path);
+      const stale = 'FlClash-0.9.5-android-arm64.apk';
+      writeManifest(temp.path, [
+        for (final entry in readManifest(temp.path))
+          if (entry.name != stale) entry,
+      ]);
+
+      expect(File(p.join(temp.path, stale)).existsSync(), isTrue);
+      expect(releaseContractFailures(Directory.current.path, temp.path), [
+        'in-app updater finds no sha256 for $stale in the manifest',
       ]);
     });
   });

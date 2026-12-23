@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/common/boot_record.dart';
-import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/common/future.dart';
+import 'package:fl_clash/common/print.dart';
+import 'package:fl_clash/common/string.dart';
 import 'package:fl_clash/common/system_dns.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -56,25 +59,38 @@ class Preferences {
     await preferences?.setInt('upgradeVersion', version);
   }
 
+  /// Keeps the `setupParams` an older app saved: until the Core has saved an
+  /// apply of its own, an Android start without Flutter runs those.
   Future<void> saveShareState(SharedState shareState) async {
     final preferences = await _store.value;
-    await preferences?.setString('sharedState', json.encode(shareState));
-  }
-
-  /// The md5 of the config.yaml the Core last accepted, which is also what
-  /// the Android service applies when it starts without Flutter.
-  Future<String?> getAppliedConfigMd5() async {
-    final preferences = await _store.value;
-    return preferences?.getString(appliedConfigMd5Key);
-  }
-
-  Future<void> saveAppliedConfigMd5(String? md5) async {
-    final preferences = await _store.value;
-    if (md5 == null) {
-      await preferences?.remove(appliedConfigMd5Key);
-    } else {
-      await preferences?.setString(appliedConfigMd5Key, md5);
+    if (preferences == null) return;
+    final state = shareState.toJson();
+    try {
+      if (json.decode(preferences.getString(sharedStateKey) ?? '{}') case {
+        'setupParams': final Object params,
+      }) {
+        state['setupParams'] = params;
+      }
+    } on FormatException catch (e) {
+      commonPrint.log(
+        'shared state: invalid JSON: $e',
+        logLevel: LogLevel.warning,
+      );
     }
+    await preferences.setString(sharedStateKey, json.encode(state));
+  }
+
+  /// Stored apart from the config, so a backup never carries it and a
+  /// restored install makes its own.
+  Future<String> getHostCredential() async {
+    final preferences = await _store.value;
+    final stored = preferences?.getString(hostCredentialKey);
+    if (stored != null && stored.isNotEmpty) {
+      return stored;
+    }
+    final created = '${generateRandomSecret(16)}:${generateRandomSecret(32)}';
+    await preferences?.setString(hostCredentialKey, created);
+    return created;
   }
 
   Future<Map<String, Object?>?> getConfigMap() async {
@@ -120,14 +136,6 @@ class Preferences {
       );
       return;
     }
-  }
-
-  Future<Config?> getConfig() async {
-    final configMap = await getConfigMap();
-    if (configMap == null) {
-      return null;
-    }
-    return Config.fromJson(configMap);
   }
 
   Future<bool> saveConfig(Config config) async {

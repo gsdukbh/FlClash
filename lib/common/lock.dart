@@ -1,12 +1,14 @@
 import 'dart:io';
 
-import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:flutter/foundation.dart';
 
+import 'path.dart';
+import 'print.dart';
+
 /// Keeps two processes off one data directory. Raising the running window is
 /// the platform's job: LaunchServices reopen, GApplication activation, or the
-/// rust_api hand-off in the Windows runner.
+/// `native` hand-off in the Windows runner.
 class SingleInstanceLock {
   static SingleInstanceLock? _instance;
   RandomAccessFile? _accessFile;

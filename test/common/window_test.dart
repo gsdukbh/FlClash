@@ -4,7 +4,7 @@ import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/models/config.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rust_api/window.dart';
+import 'package:native/window.dart';
 
 import '../helpers/fake_desktop_window.dart';
 
@@ -60,6 +60,15 @@ void main() {
       fake.methods,
       containsAllInOrder(<String>['hide', 'setSkipTaskbar']),
     );
+  });
+
+  testWidgets('shown follows the last show or hide', (tester) async {
+    await Window().show();
+    expect(Window().shown.value, isTrue);
+
+    await Window().hide();
+    expect(Window().shown.value, isFalse);
+    await tester.pump(const Duration(seconds: 1));
   });
 
   // Runs before any probe succeeds: the singleton caches a supported effect.

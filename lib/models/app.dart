@@ -4,11 +4,35 @@ import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import 'common.dart';
+import 'connection_log.dart';
 import 'core.dart';
 
 part 'generated/app.freezed.dart';
 
 typedef DelayMap = Map<String, Map<String, int?>>;
+
+sealed class TunAuthorization {
+  const TunAuthorization();
+}
+
+final class TunUnasked extends TunAuthorization {
+  const TunUnasked();
+}
+
+final class TunAsking extends TunAuthorization {
+  const TunAsking();
+}
+
+/// With [freshAfter], it holds only for Cores launched after that revision.
+final class TunGrant extends TunAuthorization {
+  final int? freshAfter;
+
+  TunGrant(this.freshAfter);
+}
+
+final class TunDisabled extends TunAuthorization {
+  const TunDisabled();
+}
 
 @Freezed(toStringOverride: false)
 abstract class AppState with _$AppState {
@@ -25,13 +49,11 @@ abstract class AppState with _$AppState {
     int? runTime,
     @Default([]) List<ExternalProvider> providers,
     String? localIp,
-    required FixedList<TrackerInfo> requests,
+    required ConnectionLog requests,
     required int version,
     required FixedList<Log> logs,
     required FixedList<Traffic> traffics,
     required Traffic totalTraffic,
-    @Default(TunAuthorizationState.none)
-    TunAuthorizationState authorizedTunEnable,
     @Default(false) bool loading,
     required SystemUiOverlayStyle systemUiOverlayStyle,
     @Default(CoreStatus.connecting) CoreStatus coreStatus,

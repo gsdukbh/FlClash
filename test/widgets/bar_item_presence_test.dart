@@ -493,7 +493,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 16));
     await tester.pump(const Duration(milliseconds: 100));
 
-    final capture = LiquidGlassHost.debugLastCapture!;
+    final capture = LiquidGlassDebug.lastCapture!;
     expect(capture.panes.length, greaterThan(1));
     expect(capture.panes.map((pane) => pane.level), everyElement(0));
     expect(capture.snapshots, lessThanOrEqualTo(1));
@@ -541,7 +541,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
     }
 
-    final levels = LiquidGlassHost.debugLastCapture!.panes.map(
+    final levels = LiquidGlassDebug.lastCapture!.panes.map(
       (pane) => pane.level,
     );
     expect(levels, contains(1));
@@ -1047,9 +1047,32 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  Future<BuildContext> openSheet(WidgetTester tester, Widget page) async {
+    late BuildContext home;
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        child: Builder(
+          builder: (context) {
+            home = context;
+            return const HostScaffold();
+          },
+        ),
+      ),
+    );
+    unawaited(
+      showSheet<void>(
+        context: home,
+        props: nestedPagedSheetProps,
+        builder: (_) => NestedPagedSheet(builder: (_) => page),
+      ),
+    );
+    return home;
+  }
+
   testWidgets('bar buttons of a floating sheet keep their size and place '
       'after a push', (tester) async {
-    late BuildContext home;
+    setTestView(tester, const Size(400, 800));
     Widget sheetPage(int depth, {bool group = false}) => Scaffold(
       title: 'Page $depth',
       iconActions: [
@@ -1067,24 +1090,7 @@ void main() {
       ],
       body: const SizedBox(height: 200),
     );
-    await tester.pumpWidget(
-      TestApp(
-        wrapInProviderScope: true,
-        child: Builder(
-          builder: (context) {
-            home = context;
-            return const HostScaffold();
-          },
-        ),
-      ),
-    );
-    unawaited(
-      showSheet<void>(
-        context: home,
-        props: nestedPagedSheetProps,
-        builder: (_) => NestedPagedSheet(builder: (_) => sheetPage(1)),
-      ),
-    );
+    await openSheet(tester, sheetPage(1));
     await tester.pumpAndSettle();
     final rest = tester.getRect(find.byTooltip('Sync1'));
     expect(rest.width, lessThan(tester.getSize(find.byTooltip('Sync1')).width));
@@ -1107,7 +1113,6 @@ void main() {
   testWidgets('a bar button of a sheet closing mid-pop stays in the sheet', (
     tester,
   ) async {
-    late BuildContext home;
     Widget sheetPage(int depth) => Scaffold(
       title: 'Page $depth',
       iconActions: [
@@ -1119,24 +1124,7 @@ void main() {
       ],
       body: const SizedBox(height: 200),
     );
-    await tester.pumpWidget(
-      TestApp(
-        wrapInProviderScope: true,
-        child: Builder(
-          builder: (context) {
-            home = context;
-            return const HostScaffold();
-          },
-        ),
-      ),
-    );
-    unawaited(
-      showSheet<void>(
-        context: home,
-        props: nestedPagedSheetProps,
-        builder: (_) => NestedPagedSheet(builder: (_) => sheetPage(1)),
-      ),
-    );
+    final home = await openSheet(tester, sheetPage(1));
     await tester.pumpAndSettle();
     final sheetPages = tester.state<NavigatorState>(
       find.byType(SheetPagesNavigator),

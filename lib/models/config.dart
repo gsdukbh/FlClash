@@ -24,7 +24,16 @@ const defaultBypassDomain = [
   '172.17.*',
   '172.18.*',
   '172.19.*',
-  '172.2*',
+  '172.20.*',
+  '172.21.*',
+  '172.22.*',
+  '172.23.*',
+  '172.24.*',
+  '172.25.*',
+  '172.26.*',
+  '172.27.*',
+  '172.28.*',
+  '172.29.*',
   '172.30.*',
   '172.31.*',
   '192.168.*',
@@ -99,6 +108,7 @@ const defaultFilters = [
 
 const defaultAppSettingProps = AppSettingProps();
 const defaultVpnProps = VpnProps();
+const defaultTailscale = Tailscale();
 const defaultAuthenticationProps = AuthenticationProps();
 const defaultNetworkProps = NetworkProps();
 const defaultProxiesStyleProps = ProxiesStyleProps();
@@ -141,15 +151,18 @@ const List<DashboardWidget> defaultDashboardWidgets = [
 ];
 
 /// A phone starts without the VPN switch and the diagnostic cards, which stay
-/// addable. The field default keeps the shared list because it must be const.
+/// addable.
+const List<DashboardWidget> androidDefaultDashboardWidgets = [
+  DashboardWidget.currentOutbound,
+  DashboardWidget.networkSpeed,
+  DashboardWidget.outboundMode,
+  DashboardWidget.profiles,
+  DashboardWidget.proxyGroups,
+];
+
+/// The field default keeps the shared list because it must be const.
 final List<DashboardWidget> platformDefaultDashboardWidgets = system.isAndroid
-    ? const [
-        DashboardWidget.currentOutbound,
-        DashboardWidget.networkSpeed,
-        DashboardWidget.outboundMode,
-        DashboardWidget.profiles,
-        DashboardWidget.proxyGroups,
-      ]
+    ? androidDefaultDashboardWidgets
     : defaultDashboardWidgets;
 
 const _legacyDefaultDashboardWidgets = {
@@ -180,6 +193,34 @@ const _retiredDashboardWidgets = {
   'overrideDnsButton',
   'overrideNtpButton',
 };
+
+const List<DashboardWidget> dashboardSlotWidgets = [
+  DashboardWidget.intranetIp,
+  DashboardWidget.profiles,
+  DashboardWidget.serviceStatus,
+  DashboardWidget.memoryInfo,
+  DashboardWidget.usageToday,
+];
+
+const dashboardSlotCount = 4;
+
+const List<DashboardWidget> defaultDashboardSlots = [
+  DashboardWidget.intranetIp,
+  DashboardWidget.profiles,
+  DashboardWidget.serviceStatus,
+  DashboardWidget.memoryInfo,
+];
+
+/// The four column grid has no hole to leave, so [dashboardSlotWidgets] fill it.
+List<DashboardWidget> dashboardSlotsFromJson(List<dynamic>? dashboardSlots) {
+  final byName = DashboardWidget.values.asNameMap();
+  final slots = <DashboardWidget>{
+    for (final name in dashboardSlots ?? const [])
+      if (dashboardSlotWidgets.contains(byName[name])) byName[name]!,
+    ...dashboardSlotWidgets,
+  };
+  return slots.take(dashboardSlotCount).toList();
+}
 
 /// The current outbound card cannot be removed: a list without it predates it.
 List<DashboardWidget> dashboardWidgetsFromJson(
@@ -259,20 +300,27 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(defaultDashboardWidgets)
     @JsonKey(fromJson: dashboardWidgetsFromJson)
     List<DashboardWidget> dashboardWidgets,
+    @Default(defaultDashboardSlots)
+    @JsonKey(fromJson: dashboardSlotsFromJson)
+    List<DashboardWidget> dashboardSlots,
+    @Default(StatusCardStyle.bloom) StatusCardStyle statusCardStyle,
+    @Default(true) bool statusCardExitAddress,
+    @Default(false) bool memoryTrend,
     @Default(false) bool onlyStatisticsProxy,
+    @Default(true) bool trafficStatistics,
     @Default(true) bool showNotificationStopAction,
     @Default(false) bool autoLaunch,
     @Default(false) bool silentLaunch,
     @Default(false) bool autoRun,
     @Default(false) bool openLogs,
     @Default(true) bool closeConnections,
-    @Default(RequestFeed.live) RequestFeed requestFeed,
     @Default(defaultDelayTestTimeout) int delayTestTimeout,
     @Default(TabAnimation.fade)
     @JsonKey(readValue: _readTabAnimation)
     TabAnimation tabAnimation,
     @Default(true) bool floatingNavigationBar,
     @Default(true) bool autoCheckUpdate,
+    @Default(UpdateChannel.stable) UpdateChannel updateChannel,
     @Default(true)
     @JsonKey(readValue: _readSidebarExpanded)
     bool sidebarExpanded,
@@ -294,7 +342,8 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default([]) List<String> serviceOrder,
     @Default([]) List<String> disabledServices,
     @Default({}) Map<String, Map<String, double>> tableColumnWidths,
-    @Default({}) Map<String, String> recordGroupings,
+    @Default(UsagePeriod.day) UsagePeriod usagePeriod,
+    @Default(RequestsViewProps()) RequestsViewProps requestsView,
   }) = _AppSettingProps;
 
   factory AppSettingProps.fromJson(Map<String, Object?> json) =>
@@ -306,6 +355,61 @@ abstract class AppSettingProps with _$AppSettingProps {
     }
     return decodeSalvaging('app settings', json, AppSettingProps.fromJson);
   }
+}
+
+@freezed
+abstract class RequestsViewProps with _$RequestsViewProps {
+  const factory RequestsViewProps({
+    @Default(RequestsSegment.connections) RequestsSegment segment,
+    @Default({}) Map<RequestsSegment, RecordFilterProps> filters,
+  }) = _RequestsViewProps;
+
+  factory RequestsViewProps.fromJson(Map<String, Object?> json) =>
+      _$RequestsViewPropsFromJson(json);
+}
+
+extension RequestsViewPropsExt on RequestsViewProps {
+  RecordFilterProps filtersOf(RequestsSegment segment) =>
+      filters[segment] ?? const RecordFilterProps();
+}
+
+@freezed
+abstract class RecordFilterProps with _$RecordFilterProps {
+  const factory RecordFilterProps({
+    /// The name in the list's own status enum; null keeps all.
+    String? status,
+    @Default(ConnectionOrder.time) ConnectionOrder order,
+    @Default([]) List<ConditionProps> conditions,
+    @Default([]) List<FacetProps> facets,
+  }) = _RecordFilterProps;
+
+  factory RecordFilterProps.fromJson(Map<String, Object?> json) =>
+      _$RecordFilterPropsFromJson(json);
+}
+
+@freezed
+abstract class ConditionProps with _$ConditionProps {
+  const factory ConditionProps({
+    /// The name in the list's own field enum.
+    required String field,
+    required String value,
+    @Default(false) bool excludes,
+    @Default(ConditionMatch.contains) ConditionMatch match,
+  }) = _ConditionProps;
+
+  factory ConditionProps.fromJson(Map<String, Object?> json) =>
+      _$ConditionPropsFromJson(json);
+}
+
+@freezed
+abstract class FacetProps with _$FacetProps {
+  const factory FacetProps({
+    required RecordFacetKind kind,
+    required String value,
+  }) = _FacetProps;
+
+  factory FacetProps.fromJson(Map<String, Object?> json) =>
+      _$FacetPropsFromJson(json);
 }
 
 @freezed
@@ -373,6 +477,8 @@ abstract class VpnProps with _$VpnProps {
     @Default(false) bool ipv6,
     @Default(true) bool allowBypass,
     @Default(false) bool dnsHijacking,
+    @Default('') String inet4Address,
+    @Default('') String inet6Address,
     @Default(defaultAccessControlProps) AccessControlProps accessControlProps,
   }) = _VpnProps;
 
@@ -499,6 +605,7 @@ abstract class ThemeProps with _$ThemeProps {
     ColorStyle colorStyle,
     @Default(false) bool pureBlack,
     @Default(false) bool sidebarBlur,
+    @Default(false) bool filledPrefixIcons,
     @Default(LiquidGlassMode.none)
     @JsonKey(readValue: _readLiquidGlass)
     LiquidGlassMode liquidGlass,
@@ -520,6 +627,79 @@ abstract class ThemeProps with _$ThemeProps {
 }
 
 @freezed
+abstract class TailscaleInbound with _$TailscaleInbound {
+  const factory TailscaleInbound({
+    @Default([]) List<int> tcp,
+    @Default([]) List<int> udp,
+  }) = _TailscaleInbound;
+
+  factory TailscaleInbound.fromJson(Map<String, Object?> json) =>
+      _$TailscaleInboundFromJson(json);
+}
+
+@freezed
+abstract class Tailscale with _$Tailscale {
+  const factory Tailscale({
+    @Default(false) bool enable,
+    @Default('') String hostname,
+    @Default('') String authKey,
+    @Default('') String controlUrl,
+    @Default(false) bool ephemeral,
+    @Default(false) bool acceptRoutes,
+    @Default('') String exitNode,
+    @Default(false) bool exitNodeAllowLanAccess,
+    @Default(TailscaleInbound()) TailscaleInbound inbound,
+  }) = _Tailscale;
+
+  factory Tailscale.fromJson(Map<String, Object?> json) =>
+      _$TailscaleFromJson(json);
+}
+
+const tailscaleOutbound = 'TAILSCALE';
+
+List<String> meshOutboundsOf(bool tailscale) => [
+  if (tailscale) tailscaleOutbound,
+];
+
+extension TailscaleExt on Tailscale {
+  List<String> get outbounds => meshOutboundsOf(enable);
+
+  TailscaleInbound openInbound({required bool developerBuild}) =>
+      enable && !developerBuild ? inbound : const TailscaleInbound();
+
+  Future<Tailscale> withDefaultHostname(
+    Future<String> Function() defaultHostname,
+  ) async {
+    if (!enable || hostname.isNotEmpty) {
+      return this;
+    }
+    return copyWith(hostname: await defaultHostname());
+  }
+
+  Map<String, Object> coreJson() => {
+    'enable': true,
+    'accept-routes': acceptRoutes,
+    'ephemeral': ephemeral,
+    'exit-node-allow-lan-access': exitNodeAllowLanAccess,
+    if (hostname.isNotEmpty) 'hostname': hostname,
+    if (authKey.isNotEmpty) 'auth-key': authKey,
+    if (controlUrl.isNotEmpty) 'control-url': controlUrl,
+    if (exitNode.isNotEmpty) 'exit-node': exitNode,
+  };
+}
+
+String defaultTailscaleHostname(List<String> deviceNames) => deviceNames
+    .map(_dnsLabel)
+    .firstWhere((label) => label.contains(RegExp('[a-z]')), orElse: () => '');
+
+// `SanitizeLabel` of tailscale's util/dnsname/dnsname.go.
+String _dnsLabel(String name) => String.fromCharCodes(name.codeUnits.take(63))
+    .replaceAll(RegExp(r'^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$'), '')
+    .replaceAll(RegExp('[ .@_]'), '-')
+    .replaceAll(RegExp('[^a-zA-Z0-9-]'), '')
+    .toLowerCase();
+
+@freezed
 abstract class Config with _$Config {
   const factory Config({
     int? currentProfileId,
@@ -538,6 +718,7 @@ abstract class Config with _$Config {
     WindowProps windowProps,
     @Default(defaultClashConfig) PatchClashConfig patchClashConfig,
     @Default([]) List<String> excludeSSIDs,
+    @Default(defaultTailscale) Tailscale tailscale,
   }) = _Config;
 
   factory Config.fromJson(Map<String, Object?> json) =>
